@@ -94,3 +94,54 @@ def test_post_that_stops_being_an_ad_is_listed_with_its_line():
 def test_bad_revision_stops_with_a_message(ref):
     with pytest.raises(SystemExit, match="not a file and not a git revision"):
         cd.read_source(ref)
+
+
+# --- v0.4.0: the post's source, the stage of each cut line, a second pass -----------------
+
+NEW_WITH_SOURCE = '''
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Source:
+    handle: str = ""
+    title: str = ""
+
+def explain(text, source=Source()):
+    return [("own_name", l) for l in text.split("\\n") if l == source.title]
+
+def clean_text(text, source=Source()):
+    lines = [l for l in text.split("\\n") if l != source.title]
+    return "\\n".join(lines).replace("!!", "!")       # a second pass changes "!!!" again
+
+def is_ad_post(text):
+    return False
+'''
+
+
+def test_source_comes_from_the_fields_or_from_a_max_parser_post_id():
+    assert cd.source_of({"handle": "news76", "title": "Новости"}) == ("news76", "Новости")
+    assert cd.source_of({"post_id": "tg_news_76_123", "source_name": "N"}) == ("news_76", "N")
+    assert cd.source_of({"post_id": "vk_-57604288_45"}) == ("-57604288", "")
+    assert cd.source_of({"id": 1}) == ("", "")
+
+
+def test_new_version_gets_the_source_and_names_the_stage():
+    posts = [{"id": 7, "post_id": "tg_kursk_1", "source_name": "Жесть Курск",
+              "text": "Новость дня\nЖесть Курск"},
+             {"id": 8, "text": "Ура!!!"}]
+    result = cd.compare(posts, cd.load_cleaner(OLD, "o"), cd.load_cleaner(NEW_WITH_SOURCE, "n"))
+    assert result["cut_now"] == {"Жесть Курск": 1, "Ура!!!": 1}
+    assert result["stages"] == {"own_name": 1, "?": 1}       # "!!!" -> "!!" is no stage's cut
+    assert result["unstable"] == 1                 # "Ура!!!" -> "Ура!!" -> "Ура!"
+    lines = []
+    cd.report(result, 10, out=lines.append)
+    assert "#7  [own_name]  Жесть Курск" in "\n".join(lines)
+    assert "second pass changes: 1" in lines[0]
+
+
+def test_real_cleaner_on_its_own_tests_is_stable():
+    """The working cleaner: a second pass changes nothing (#79, part 2)."""
+    cleaner = cd.load_cleaner(cd.read_source(str(ROOT / cd.CLEANER)), "real")
+    posts = [{"id": i, "text": t} for i, t in enumerate(["Пожар.\n\nПодпишись на наш MAX\n\nисточник СВЕТ",
+                                                        "Новость.\n\n____\n\n🙏"])]
+    assert cd.compare(posts, cleaner, cleaner)["unstable"] == 0

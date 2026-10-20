@@ -419,3 +419,441 @@ NOT_MARKED = {
 @pytest.mark.parametrize("line", NOT_MARKED.values(), ids=NOT_MARKED.keys())
 def test_news_about_ads_is_not_an_ad_post(line):
     assert not is_ad_post(f"{NEWS}\n\n{line}")
+
+
+# --- v0.4.0, 20.10: stages by purpose (docs/architecture.md, "Очиститель") ---------------
+# The promo tail and the short trailing rule are gone: a short paragraph with a link,
+# an @mention or an arrow above a footer is often news (bots-core #5). Every news line
+# below was cut by v0.3.0 on real posts (news_parser 16.10, max_parser 14-20.10).
+
+from bots_core.cleaner import Source, explain  # noqa: E402
+
+FOOTER = "Подписывайтесь на наш канал 👇\nt.me/city_news"
+
+NEWS_ABOVE_FOOTER = {
+    "стрелка в начале (news_parser #778563)":
+        "➡️ Рыбу в Рефтинское водохранилище выпускают третий год подряд, "
+        "за это время запустили больше 335 000 мальков.",
+    "вторая сторона истории": "Сами же родители кричат и не дают ответить.",
+    "ссылка на свой пост внутри предложения":
+        "Скоро к героям присоединится и [дракон](https://t.me/yarosl01/28163). Монтаж уже начался.",
+    "ссылка на свой пост в середине": "Недавно с должностей [досрочно ушли](https://t.me/news161ru/93863) "
+                                      "главы администраций других районов.",
+    "стрелка вверх на видео": "Специалисты отмечают три самых распространенных заболевания ⬆️",
+    "приговор": "☝️Приговор в законную силу не вступил, еще есть шанс его обжаловать.",
+    "погибла": "Женщина погибла на месте. 👆🏻",
+}
+
+
+@pytest.mark.parametrize("line", NEWS_ABOVE_FOOTER.values(), ids=NEWS_ABOVE_FOOTER.keys())
+def test_news_paragraph_above_a_footer_is_kept(line):
+    kept = clean_text(f"{NEWS}\n\n{line}")
+    assert clean_text(f"{NEWS}\n\n{line}\n\n{FOOTER}", Source("yarosl01")) == kept
+    assert kept.startswith(NEWS) and len(kept) > len(NEWS) + 20
+
+
+def test_mention_inside_news_keeps_the_sentence():
+    """bots-core #5, news_parser #778356: the source's reply is the other side of the story."""
+    text = f"{NEWS}\n\nВ самом военкомате @e1_news ответили, что они работают в штатном режиме.\n\n{FOOTER}"
+    assert clean_text(text) == f"{NEWS}\n\nВ самом военкомате ответили, что они работают в штатном режиме."
+
+
+LINK_FOOTERS = {
+    "свой канал в max": "📲[ПЛН в MAX](https://max.ru/plnpskov)",
+    "приглашение": "[Москва 360](https://t.me/+vpySCJI7P99hOGI6)°",
+    "список площадок": "⭐️ [Telegram](https://t.me/myluber) | [MAX](https://max.ru/mylubertsy) | [VK](https://vk.ru/mylubertsy)",
+    "список площадок без ссылок": "⭐️ Telegram | MAX | ЧАТ | VK",
+    "читайте нас": "Читайте нас: 📲MAX | 📱Вконтакте",
+    "мы в max и вк": "Мы в 📡 MAX, 💙 ВК, 🟠 ОК, ✈️ ТГ. Не пропустите важные новости!",
+    "подводка к max": "В течение дня всю информацию публикуем в МАХ –",
+    "бот": "❗[Прислать новость](https://t.me/mylubertsy_bot)",
+    "огрызок с двоеточием": "Подробнее и видео в Максе: https://max.ru/tmn_72/AaFTlf5Mfhk",
+    "подробности на сайте": "Подробности на сайте",
+    "подробнее на нашем сайте": "Подробнее — на нашем сайте.",
+    "больше видео в источнике": "Больше видео в источнике: Дороги Калининграда и области",
+    "тормозит телеграм": "Постоянно тормозит Telegram?!",
+    "телеграм нестабилен": "⚠️ ТГ нестабилен — «Ростов Главный» без сбоев в MAX",
+    "единственный канал": "🔥 MAX — стабильный доступ к новостям. Канал «Ростов Главный»"
+                          "(единственный настоящий канал РГ в мах. Остерегайтесь подделок)",
+    "строка из знаков": "____",
+    "скобка от ссылки": "[",
+}
+
+
+@pytest.mark.parametrize("footer", LINK_FOOTERS.values(), ids=LINK_FOOTERS.keys())
+def test_link_and_platform_footer_is_cut(footer):
+    assert clean_text(f"{NEWS}\n\n{footer}") == NEWS
+    assert clean_text(f"{NEWS}\n{footer}") == NEWS
+
+
+KEEP_V4 = {
+    "заголовок со ссылкой на свой канал": "Сильный туман окутал Люберцы [🦔](https://t.me/myluber)",
+    "губернатор в канале max": "Губернатор Александр Дронов рассказал об этом в своём канале в мессенджере «Макс».",
+    "совет про max": "✅ Защитите свой аккаунт в МАКС",
+    "вопрос без отсылки": "Как вам такой тюнинг? 👇",
+    "список со ссылками на статьи": "0 или 1 — Цзинь https://vk.cc/d330Je",
+    "телефон полиции с кодом из 4 цифр":
+        "Сообщить о нарушениях можно по телефону 8 (4812) 77-66-97.",
+    "телефон прокуратуры": "Ленинского района 8 (3532) 44-07-83",
+    "эмодзи посреди поста": "🍁☀🍂",
+    "замедление телеграма как новость": "В Москве начали постепенно замедлять телеграм",
+    "две площадки в новости": "Роскомнадзор ограничил работу Telegram, поэтому многие жители переходят в MAX "
+                              "и ВКонтакте, сообщили в мэрии.",
+    "ссылка на max в новости": "Губернатор провёл прямую линию [в MAX](https://max.ru/gov_page)",
+    "канал в max в предложении": "Подробности сообщили в канале администрации города в MAX.",
+}
+
+
+@pytest.mark.parametrize("line", KEEP_V4.values(), ids=KEEP_V4.keys())
+def test_v4_news_lines_are_kept(line):
+    """The words stay; a link inside the line goes, as always."""
+    text = f"{line}\n\n{NEWS}"
+    cleaned = clean_text(text, Source("myluber", "Мои Люберцы"))
+    words = [w for w in line.replace("[", " ").replace("]", " ").split() if "://" not in w and "(" not in w]
+    assert cleaned.endswith(NEWS) and all(w in cleaned for w in words)
+
+
+def test_line_of_signs_is_cut_anywhere():
+    assert clean_text(f"____\n{NEWS}\n[\n{NEWS}") == f"{NEWS}\n{NEWS}"
+
+
+def test_lead_in_left_by_a_cut_link_is_cut():
+    """«Подробности вчерашнего инцидента в Сосновке: <ссылка>» - пять слов, ссылки нет."""
+    assert clean_text(f"{NEWS}\nПодробности вчерашнего инцидента в Сосновке: https://vk.ru/wall-1_2") == NEWS
+    assert clean_text(f"{NEWS}\nЧитайте нас каждый день!") == NEWS
+
+
+def test_second_pass_is_applied():
+    """Markdown inside markdown: one pass leaves «__🤔__» (v0.3.0 did, 2 posts a week)."""
+    assert clean_text("Как вам такое? ____🤔____") == "Как вам такое? 🤔"
+
+
+def test_emoji_line_is_cut_only_at_the_end():
+    assert clean_text(f"{NEWS}\n\n🙏") == NEWS
+    assert clean_text(f"{NEWS}\n😊😊😊") == NEWS
+
+
+def test_comment_call_cuts_only_its_sentence():
+    line = "Дорожные службы уже перешли на зимний режим. А вы уже сменили резину? Делитесь в комментариях!"
+    assert clean_text(f"{NEWS}\n\n{line}") == \
+        f"{NEWS}\n\nДорожные службы уже перешли на зимний режим. А вы уже сменили резину?"
+    assert clean_text(f"{NEWS}\n\nДелитесь в комментариях 👇") == NEWS
+
+
+def test_digest_of_own_posts_is_cut_but_one_headline_stays():
+    digest = "\n".join(f"🔘Заголовок новости номер {i} [о важном](https://t.me/moeonline/6788{i})" for i in range(3))
+    src = Source("moeonline", "МОЁ! Online. Воронеж")
+    assert clean_text(f"{NEWS}\n\n{digest}", src) == NEWS
+    one = "🔘В 27% домов Воронежа [появилось отопление](https://t.me/moeonline/67886)"
+    assert clean_text(f"{NEWS}\n\n{one}", src) == f"{NEWS}\n\n🔘В 27% домов Воронежа появилось отопление"
+
+
+def test_vk_digest_and_the_threshold():
+    src = Source("-57604288", "Новости Челябинска")
+    two = "\n".join(f"• Подозреваемого в поджоге задержали [вчера](https://vk.ru/wall-57604288_249564{i})"
+                    for i in range(2))
+    assert "Подозреваемого в поджоге задержали вчера" in clean_text(f"{NEWS}\n\n{two}", src)
+    three = two + "\n• Начало этой истории [читайте здесь](https://vk.ru/wall-57604288_2495479)"
+    assert clean_text(f"{NEWS}\n\n{three}", src) == NEWS
+    # another group's posts are not a digest of this one
+    assert "Подозреваемого в поджоге" in clean_text(f"{NEWS}\n\n{three}", Source("-1", "Другая"))
+
+
+def test_vk_mention_keeps_the_name():
+    line = "Благодарим [https://vk.ru/vladimir_krasnoyarsk|Владимира Андреева], директора стадиона."
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\nБлагодарим Владимира Андреева, директора стадиона."
+
+
+def test_own_name_line_is_cut():
+    assert clean_text(f"{NEWS}\n\nЖесть Курск -", Source("-215775790", "Жесть Курск")) == NEWS
+    assert clean_text(f"{NEWS}\n\nНовости 24/7⠀", Source("-176038204", "Новости 24/7")) == NEWS
+    src = Source("-1", "Что там в Калининграде")
+    assert clean_text(f"{NEWS}\n\nЧто там в Калининграде в MAX", src) == NEWS
+    assert clean_text(f"{NEWS}\n\nЧто там в Калининграде сегодня утром и вечером", src).endswith("вечером")
+    # a title shorter than 4 letters is not trusted: «ЧП» at the top is a rubric
+    assert clean_text(f"ЧП\n{NEWS}", Source("-1", "ЧП")) == f"ЧП\n{NEWS}"
+    # a one-word title (a city) is cut only as the whole line
+    assert clean_text(f"{NEWS}\n\n⚽️Оренбург вперёд!", Source("-1", "Оренбург")) == f"{NEWS}\n\n⚽️Оренбург вперёд!"
+
+
+def test_explain_names_the_stage():
+    text = f"{NEWS}\n\nФото: Марина Воробьёва\n📲[ПЛН в MAX](https://max.ru/plnpskov)\n____"
+    stages = [stage for stage, _ in explain(text, Source("plnpskov", "ПЛН"))]
+    assert stages == ["credit", "platform", "leftover"]
+
+
+ALL_INPUTS = ([t for t, _ in KNOWN] + [f"{NEWS}\n\n{x}" for x in CUT.values()] + list(KEEP.values())
+              + [f"{NEWS}\n\n{x}\n\n{FOOTER}" for x in NEWS_ABOVE_FOOTER.values()]
+              + [f"{x}\n{NEWS}" for x in LINK_FOOTERS.values()] + [f"{NEWS}\n{y}" for y in KEEP_V4.values()])
+
+
+@pytest.mark.parametrize("text", ALL_INPUTS)
+def test_cleaning_twice_changes_nothing(text):
+    """#79, part 2: v0.3.0 changed 33 of 8675 real posts on a second pass."""
+    once = clean_text(text)
+    assert clean_text(once) == once
+
+
+# --- review 21.10: news lines the first draft of v0.4.0 cut --------------------------------
+# Each is placed in the middle of a post: since v0.4.0 a line is judged wherever it stands.
+
+NEWS_MID_POST = {
+    "максим в заголовке": "Губернатор Максим Егоров ответил жителям в ТГ",
+    "максимальная": "Максимальная скорость ветра — в Дзене МЧС",
+    "мошенники в вк и телеграме": "Мошенники атакуют пользователей в ВК и Телеграме",
+    "сбой вк и мах": "Сбой в работе ВК и МАХ",
+    "нас обманули": "Нас обманули, жалуются жители в ВК",
+    "мы победили": "Мы победили! Сообщение мэра в ВК",
+    "новости тут же": "Новости тут же разлетелись по городу, и к вечеру у мэрии собралась толпа.",
+    "полиция: присылайте": "Полиция просит очевидцев: присылайте сведения о пропавшем на номер 112.",
+    "читайте наш разбор": "Читайте наш разбор бюджета города на 2027 год ниже.",
+    "следите за новостями": "Следите за новостями: власти обещают дать воду к вечеру.",
+    "мы в вк увидели": "Мы в ВК увидели жалобу жителей и обратились в мэрию.",
+    "мы в тгу": "Мы в ТГУ учимся уже третий год.",
+    "наш чат-бот": "Наш чат-бот для записи к врачу заработал.",
+    "наш чат дома": "Соседи создали наш чат дома.",
+    "нашу группу продлённого дня": "Жители требуют вернуть нашу группу продлённого дня.",
+    "в нашей группе детсада": "В нашей группе детского сада закрыли карантин",
+    "пункт временного размещения": "По вопросам размещения в пункте временного размещения обращайтесь в мэрию.",
+    "больше 100 видео": "Больше 100 видео с камер в канале ГИБДД уже изучили следователи.",
+    "ждём ответа в комментариях": "Мы ждем ответа мэра, который обещал ответить в комментариях к посту.",
+    "заголовок списка с двоеточием": "Мэр [Иванов](https://vk.com/id1) объявил о повышении тарифов:",
+    "по данным мчс": "По данным @mchs_official, пострадавших нет —",
+    "подробности над списком": "Подробности:",
+    "подпись к фото над подписью канала": "Тем временем парк:",
+}
+
+
+@pytest.mark.parametrize("line", NEWS_MID_POST.values(), ids=NEWS_MID_POST.keys())
+def test_news_line_in_the_middle_of_a_post_stays(line):
+    text = f"{NEWS}\n{line}\n{NEWS}"
+    kept = clean_text(text, Source("-1", "Новости города"))
+    assert kept.count("\n") == 2 and kept.split("\n")[1].split()[0] == line.split()[0] and kept.endswith(NEWS)
+
+
+HEADLINES_FOR_OWN_NAME = {
+    "новгород встретил снег": ("Великий Новгород встретил первый снег", "Великий Новгород"),
+    "ростов-на-дону: дтп": ("Ростов-на-Дону: ДТП на Шолохова", "Ростов-на-Дону"),
+    "москва live": ("Москва Live: метро закрыто", "Москва Live"),
+    "казань как дата-строка": ("Казань.", "КАЗАНЬ"),
+}
+
+
+@pytest.mark.parametrize("line, title", HEADLINES_FOR_OWN_NAME.values(), ids=HEADLINES_FOR_OWN_NAME.keys())
+def test_headline_starting_with_the_source_title_stays(line, title):
+    assert clean_text(f"{NEWS}\n\n{line}", Source("-1", title)) == f"{NEWS}\n\n{line}"
+
+
+def test_digest_does_not_take_news_with_an_earlier_post_link():
+    """Review 21.10: three news paragraphs, each with «как мы писали ранее» - not a digest."""
+    src = Source("yarnews", "Ярославль новости")
+    post = ("Мэрия Ярославля подвела итоги проверки сетей. Как [мы писали ранее](https://t.me/yarnews/100), "
+            "трубы прорвало в трёх районах, и ремонт затянулся до конца месяца.\n\n"
+            "Подрядчика оштрафовали на полмиллиона рублей. Напомним, [что он сменился](https://t.me/yarnews/101) "
+            "ещё весной, после жалоб жителей на сроки работ.\n\n"
+            "Прокуратура начала проверку. [Ранее](https://t.me/yarnews/102) ведомство уже штрафовало "
+            "управляющую компанию за срыв отопительного сезона.")
+    cleaned = clean_text(post, src)
+    assert cleaned.count("\n\n") == 2 and "трубы прорвало" in cleaned and "Прокуратура начала" in cleaned
+
+
+def test_comment_call_glued_to_a_sentence_and_its_arrow():
+    assert clean_text(f"{NEWS}\nВодитель скрылся с места ДТП.Пишите в комментариях, если видели.") == \
+        f"{NEWS}\nВодитель скрылся с места ДТП."
+    assert clean_text(f"{NEWS}\nТротуары освободили. Делитесь в комментариях 👇") == f"{NEWS}\nТротуары освободили."
+
+
+def test_lead_in_to_a_link_on_the_next_line():
+    assert clean_text(f"{NEWS}\n\nПодробнее:\n\nhttps://vk.ru/wall-212666816_9604") == NEWS
+    assert clean_text(f"{NEWS}\n\nСУББОТА:\n[Экскурсия](https://t.me/x/1)\nВОСКРЕСЕНЬЕ: прогулка по парку") == \
+        f"{NEWS}\n\nСУББОТА:\nВОСКРЕСЕНЬЕ: прогулка по парку"
+
+
+def test_many_source_credits_at_the_end_go_in_one_cleaning():
+    tail = "\n".join(f"источник Канал {i}" for i in range(7))
+    assert clean_text(f"{NEWS}\n\n{tail}") == NEWS
+
+
+def test_explain_of_nothing_is_empty():
+    assert explain(None) == [] and explain("") == []
+
+
+ALL_WITH_SOURCE = ALL_INPUTS + [f"{NEWS}\n{x}\n{NEWS}" for x in NEWS_MID_POST.values()] + [
+    "\n".join(f"🔘Новость дня номер {i} [читать](https://t.me/yarnews/{i})" for i in range(4)),
+    f"{NEWS}\n\nЯрославль новости\n\nисточник Канал 1\n\n🙏",
+]
+
+
+@pytest.mark.parametrize("text", ALL_WITH_SOURCE)
+def test_cleaning_twice_with_a_source_changes_nothing(text):
+    src = Source("yarnews", "Ярославль новости")
+    once = clean_text(text, src)
+    assert clean_text(once, src) == once
+
+
+# --- the rules added after the review, one test each (mutation check 21.10) -----------------
+
+def test_digest_items_must_follow_each_other():
+    src = Source("yarnews", "Ярославль новости")
+    two = "\n".join(f"🔘Новость дня номер {i} [читать](https://t.me/yarnews/{i})" for i in range(2))
+    post = f"{two}\n{NEWS}\n{two}"
+    assert "Новость дня номер 0" in clean_text(post, src)
+
+
+def test_digest_of_a_private_telegram_channel_by_number():
+    src = Source("1912372277", "Закрытый канал")
+    digest = "\n".join(f"🔘Новость дня номер {i} [читать](https://t.me/c/1912372277/{i})" for i in range(3))
+    assert clean_text(f"{NEWS}\n\n{digest}", src) == NEWS
+
+
+def test_maximum_is_not_max():
+    assert clean_text(f"{NEWS}\nКурс доллара на максимуме:\n{NEWS}") == f"{NEWS}\nКурс доллара на максимуме:\n{NEWS}"
+
+
+@pytest.mark.parametrize("line", [
+    "⚠️ Расскажи свою новость всему региону",
+    "Напоминаем, что вы можете присылать нам новости и фото",
+    "Спасибо за фото. Присылайте нам в бот свои снимки",
+    "[Ссылка]",
+    "Подробнее club123456",
+])
+def test_call_and_reference_lines_mid_post_are_cut(line):
+    assert clean_text(f"{NEWS}\n{line}\n{NEWS}") == f"{NEWS}\n{NEWS}"
+
+
+def test_lead_in_to_an_own_post_may_be_longer():
+    src = Source("-215921691", "Портал")
+    line = "И второй айфон за подписку вот тут 👉 https://vk.ru/wall-215921691_1428943"
+    assert clean_text(f"{NEWS}\n{line}", src) == NEWS
+
+
+def test_caption_above_the_channel_signature_stays():
+    """«Тем временем парк:» describes the photo; the next paragraph is the signature."""
+    text = f"{NEWS}\nТем временем парк:\n\n👓 [Казань на Максималках](https://t.me/kazancity)"
+    assert clean_text(text, Source("kazancity", "Казань на максималках")) == f"{NEWS}\nТем временем парк:"
+
+
+def test_comment_call_leaves_no_lonely_arrow_and_the_rest_is_not_judged_again():
+    assert clean_text(f"{NEWS}\nТротуары освободили. Делитесь в комментариях, как вы ездите. 👇") == \
+        f"{NEWS}\nТротуары освободили."
+    assert clean_text(f"{NEWS}\nРемонт закончили [вчера](https://t.me/x/1). Делитесь в комментариях!") == \
+        f"{NEWS}\nРемонт закончили вчера."
+
+
+def test_more_source_credits_than_passes_go_too():
+    tail = "\n".join(f"источник Канал {i}" for i in range(12))
+    assert clean_text(f"{NEWS}\n\n{tail}") == NEWS
+
+
+# --- review round 2, 21.10: v0.3.0 rules that cut news, and the digest of other channels -----
+
+NEWS_KEPT_R2 = {
+    "губернатор в своём канале в макс":
+        "Вологодская область наращивает экспорт пиломатериалов в Китай и Индию, сообщил губернатор "
+        "Георгий Филимонов в своем канале в МАКС.",
+    "открыл канал в max": "Губернатор Михаил Евраев открыл канал в MAX",
+    "подписаться на рассылку": "Подписаться на рассылку МЧС можно на Госуслугах",
+    "не переходите": "- не переходите по сомнительным ссылкам;",
+    "заголовок со ссылкой на чужую статью":
+        "[Губернатор подписал указ о повышении зарплат бюджетникам](https://yarregion.ru/news/1)",
+    "заголовок с упоминанием vk": "❗В Челябинске открыли [https://vk.ru/wall-1_2|мост на Черкасской]",
+    "имя из упоминания vk": "[id12|Иван Петров] спас тонущего ребёнка",
+    "список музеев": "- [club123|Музей кружева]",
+    "присылайте показания": "Присылайте показания счётчиков до 25 числа",
+    "присылайте фото — мчс": "Присылайте фото и видео — призывают в МЧС",
+    "больше половины новостей в вк": "Больше половины новостей в ВК — фейки, считают эксперты.",
+    "больше видео в вк платным": "Ещё больше видео в ВК станет платным с 2027 года",
+    "в тг с двоеточием": "Глава региона ответил жителям в ТГ:",
+    "площадки в заголовке через разделитель": "Telegram | MAX | VK — какой мессенджер выбрали россияне",
+    "новости дня тут:": "Новости дня тут: что произошло в Ярославле",
+}
+
+
+@pytest.mark.parametrize("line", NEWS_KEPT_R2.values(), ids=NEWS_KEPT_R2.keys())
+def test_round_2_news_lines_stay(line):
+    text = f"{NEWS}\n{line}\n{NEWS}"
+    kept = clean_text(text, Source("-5", "Новости города")).split("\n")
+    assert len(kept) == 3 and kept[1].split()[-1].strip(".;:") in line
+
+
+def test_weak_phrase_cuts_only_its_short_sentence_in_a_long_line():
+    line = ("В городе прошёл субботник, собрали сорок мешков мусора и посадили аллею лип у школы. "
+            "Хотите помочь - присоединяйтесь!")
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\nВ городе прошёл субботник, собрали сорок мешков " \
+        "мусора и посадили аллею лип у школы."
+
+
+@pytest.mark.parametrize("line", [
+    "⚡Подписывайтесь на наши каналы в Telegram и Max — там мы делимся тем, что нельзя опубликовать здесь",
+    "Если связь в телеграме оборвется полностью, то мы будем на связи через наш канал в MAX 👉",
+    "Остаемся на связи даже во время блокировок.",
+    "Продолжение на нашем сайте",
+    "🔴 Подписаться | Прислать нам новость",
+    "Подписаться на ЧП Нижневартовск -",
+    "ПОДПИСАТЬСЯ НА РАДАР",
+    "Присоединяйся к каналу в MAX",
+    "⚡️Че по Ростову: Telegram | Max | Связь",
+    "Источник, фото: ОМВД России по г.Когалыму",
+])
+def test_round_2_promo_lines_are_cut(line):
+    assert clean_text(f"{NEWS}\n{line}\n{NEWS}") == f"{NEWS}\n{NEWS}"
+
+
+def test_lone_vk_mention_line_is_cut_but_a_list_of_them_stays():
+    assert clean_text(f"{NEWS}\n[club1|Топор Новости]") == NEWS
+    assert clean_text(f"{NEWS}\n- [club1|Музей кружева]\n- [club2|Дом-музей Петра I]") == \
+        f"{NEWS}\n- Музей кружева\n- Дом-музей Петра I"
+
+
+def test_digest_of_another_channel_is_cut_but_short_narrative_stays():
+    digest = "\n".join(f"🥂 [Безлимитное игристое к завтраку номер {i}](https://t.me/restoblog/{i})"
+                       for i in range(3))
+    assert clean_text(f"{NEWS}\n\n{digest}") == NEWS
+    story = ("Мост через Которосль закроют 1 ноября, [как мы писали ранее](https://t.me/news76/100).\n"
+             "Ремонт продлится месяц, сообщили в [мэрии](https://t.me/news76/101).\n"
+             "Объезд по Московскому проспекту ([схема](https://t.me/news76/102)).")
+    assert clean_text(story, Source("news76", "Новости 76")).count("\n") == 2
+
+
+def test_lead_in_above_a_foreign_post_link_stays():
+    text = f"{NEWS}\nМэр Иванов сделал заявление:\nhttps://t.me/mayor_yar/12"
+    assert clean_text(text, Source("news76", "Новости 76")) == f"{NEWS}\nМэр Иванов сделал заявление:"
+    text = f"{NEWS}\nГубернатор обратился к жителям:\nПрисылайте показания счётчиков до 25 числа"
+    assert clean_text(text) == text
+
+
+def test_sentence_split_respects_abbreviations_and_quotes():
+    assert clean_text(f"{NEWS}\nПерекрыли проспект. Пишите в комментариях, что творится на ул. Ленина.") == \
+        f"{NEWS}\nПерекрыли проспект."
+    quote = "Мэр ответил: «Пишите в комментариях, мы всё прочитаем». Жители завалили его жалобами."
+    assert clean_text(f"{NEWS}\n{quote}") == f"{NEWS}\n{quote}"
+
+
+def test_hyphenated_one_word_title_is_not_a_signature():
+    assert clean_text(f"{NEWS}\nХанты-Мансийск", Source("-1", "Ханты-Мансийск")) == f"{NEWS}\nХанты-Мансийск"
+
+
+def test_vk_alias_link_keeps_only_the_name():
+    assert clean_text(f"{NEWS}\nРегистрация по [#alias|ссылке|https://vk.cc/abc] открыта до пятницы.") == \
+        f"{NEWS}\nРегистрация по ссылке открыта до пятницы."
+
+
+def test_many_broken_link_tails_go_in_one_cleaning():
+    text = f"{NEWS}\n" + "[a](" * 12
+    once = clean_text(text)
+    assert once == NEWS and clean_text(once) == once
+
+
+def test_weak_phrase_inside_a_long_sentence_keeps_it():
+    line = ("Мэрия напомнила правила. Мошенники присылают ссылки на фальшивые сайты госуслуг, "
+            "переходите только по официальным адресам из приложения банка и мэрии.")
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\n{line}"
+
+
+def test_lead_in_above_a_call_without_a_link_stays():
+    text = f"{NEWS}\nВажное объявление:\nЧитайте нас каждый день\n\n{NEWS}"
+    assert clean_text(text) == f"{NEWS}\nВажное объявление:\n\n{NEWS}"
+
+
+def test_or_on_our_site_is_a_leftover():
+    assert clean_text(f"{NEWS}\n🌐или на нашем сайте") == NEWS

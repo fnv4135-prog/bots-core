@@ -25,6 +25,7 @@
 | `docs/editorial_policy.md` | что публикуем и что нет; из неё выводятся очиститель и ИИ-фильтр |
 | `docs/server.md` | сервер и доступ к нему |
 | `docs/backups.md` | снимки базы: как сделать, проверить, восстановить |
+| `docs/maintenance.md` | что делаем на сопровождении, раз в месяц |
 | `CHANGELOG.md` | что изменилось в каждой версии |
 
 Как устроен конкретный бот сейчас - в его репозитории (`docs/architecture.md`).
@@ -34,7 +35,17 @@
 Пакет ставится из git **с зафиксированной версией** (метка `vX.Y.Z`):
 
 ```
-pip install "bots-core @ git+ssh://git@github.com/fnv4135-prog/bots-core.git@v0.3.0"
+pip install "bots-core @ git+ssh://git@github.com/fnv4135-prog/bots-core.git@v0.4.0"
+```
+
+Очиститель в боте (с v0.4.0 - с источником поста, `docs/architecture.md`,
+«Очиститель»):
+
+```python
+from bots_core.cleaner import Source, clean_text, is_ad_post
+
+if not is_ad_post(raw):
+    text = clean_text(raw, Source(handle="news76", title="Новости Ярославля"))
 ```
 
 В `requirements.txt` бота - та же строка. Обновление на новую версию - отдельный
@@ -82,7 +93,7 @@ gitleaks) -> squash merge -> метка версии. Код пишется и �
 **Правка очистителя** выпускается только после замера на настоящих постах:
 
 ```
-python scripts/cleaner_diff.py posts_raw.jsonl.gz --old v0.2.0
+python scripts/cleaner_diff.py posts_raw.jsonl.gz --old v0.3.0
 ```
 
 Скрипт прогоняет старую версию (метку или коммит) и рабочую копию по сырым
