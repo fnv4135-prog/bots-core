@@ -303,15 +303,31 @@ _AD_POST_MARKERS = re.compile(
     r'\berid\b[^\S\n]*(?:[:：=—–-][^\S\n]*)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{6,}'   # erid: X, ERID X, Erid - X, ?erid=X
     r'|#реклама\b'
     r'|^[^\w\n]*реклама[.:]?[^\S\n]*$'                                       # «Реклама.» отдельной строкой
-    r'|^[^\w\n]*реклама\b[^\n]{0,200}\b(?:инн|огрн)[^\w\n]{0,3}\d{10,15}',  # «Реклама: ООО …, ИНН 7606136796»
+    r'|^[^\w\n]*реклама\b[^\n]{0,200}\b(?:инн|огрн)[^\w\n]{0,3}\d{10,15}'   # «Реклама: ООО …, ИНН 7606136796»
+    # v0.4.2: «Реклама. Информация о рекламодателях по ссылке», «Реклама. О рекламодателе …»,
+    # «Реклама: Рекламодатель Иванова И.И.», «Реклама. Не является публичной офертой»
+    # Только форма маркировки: «Реклама» и точка или двоеточие, у «Рекламодатель» - имя с
+    # заглавной; «Реклама: рекламодатель обязан маркировать…» - новость (ревью 22.10)
+    # Первое слово после «Реклама.» - с заглавной: «Реклама: о рекламодателях из Китая
+    # рассказали…» - новость; «… офертой — такой приписки суд счёл…» - тоже.
+    r'|^(?:[^\w\n]|_)*реклама(?:[^\S\n]*\d{1,2}\+)?[*_]{0,2}[.:][*_]{0,2}(?:[^\S\n]*\d{1,2}\+)?[^\S\n]+'
+    r'(?:(?-i:И)нформация о рекламодател|(?-i:О) рекламодател'
+    r'|(?-i:Р)екламодатель:?[^\S\n]+(?-i:[А-ЯЁA-Z])|(?-i:Н)е является (?:публичной )?офертой(?![^\S\n]*[—–-]))'
+    # «ООО «Ромашка», на правах рекламы» - короткая строка; «Суд установил, что статья
+    # вышла на правах рекламы.» - новость
+    r'|^[^\n.!?]{0,40}?\bна правах рекламы[^\w\n]*$',
     re.IGNORECASE | re.MULTILINE
 )
+
+_AD_LOOKALIKES = str.maketrans('aceopxykmhtbACEOPXYKMHTB', 'асеорхукмнтвАСЕОРХУКМНТВ')
+
 
 def is_ad_post(text: str) -> bool:
     """True, если пост помечен как реклама (маркировка по закону, #реклама)."""
     if not text:
         return False
-    return bool(_AD_POST_MARKERS.search(text))
+    # и с латинскими буквами-двойниками («Рeклама»); регистр сохраняется, erid - по исходному
+    return bool(_AD_POST_MARKERS.search(text) or _AD_POST_MARKERS.search(text.translate(_AD_LOOKALIKES)))
 
 
 # Незакрытая markdown-ссылка в самом конце текста - "[текст](" без парной ")".
@@ -361,8 +377,15 @@ _CALL_ANYWHERE = [
     r'пишите нам в (?:лс|личн|личк|бот|комментар|предложк|max|мах|макс|тг|телеграм|вк)',
     r'(?:в|на) нашем канале\b', r'публикуем(?: [\w-]+){0,3} в нашем\b',
     r'единственный настоящий канал',
+    # с указанием, куда идти: «По вопросам сотрудничества в сфере энергетики…» - новость
+    # указатель сразу за фразой: «…сотрудничества: обсудили энергетику» - новость
+    r'по вопросам (?:рекламы|сотрудничества|размещения рекламы)\b(?=[^\w\n]{0,4}(?:@|[👉➡⬇👇]|пишите|в лс\b'
+    r'|в личк|в наших (?:группах|каналах)))',
+    r'следите за нами\b', r'следите за нашими новостями\b',
+    r'следите за новостями\W{0,3}(?:[\w-]+\W+){0,2}(?:в|на)\s+(?:max|мах|макс|тг|telegram|телеграм|вк|нашем|нашей)\b',
 ]
 _CALL_AT_START = [
+    r'по вопросам (?:рекламы|сотрудничества|размещения рекламы)\W{0,3}:',   # «По вопросам рекламы: …»
     # «Присылайте нам…», «присылайте новости в бот»; «Присылайте показания счётчиков
     # до 25 числа» - объявление, не призыв паблика (ревью 21.10)
     r'присылайте\b(?=[^.!?\n]{0,60}\b(?:нам|новост\w*|бот\w*|предложк\w*|лс|личк\w*|личные|опубликуем)\b)',
@@ -402,8 +425,66 @@ _LEFTOVER_CALL_PHRASES = [
     r'\bв наших профильных каналах\b', r'\bзарегистрироваться тут',
     r'\bиз канала\b.{0,40}\bв (?:max|мах|макс)\W*$',
     r'^[\W_]*читайте в (?:этом|нашем) (?:материале|тексте)', r'\bчитайте\W*$', r'^[\W_]*новости 24/7\W*$',
+    # v0.4.2 (замер 22.10): подписи площадок, подводки без ссылок, призывы прислать новость
+    r'^[\W_]*ссылки\W*$', r'\bсмотри(?:те)? на удобной площадке',
+    r'\bмы есть в (?:max|мах|макс[еу]?|тг|telegram|телеграм\w*|вк|вконтакте)\b', r'\bв (?:max|мах|макс[еу]?)\b вс[её] стабильно',
+    r'^[\W_]*а еще у нас есть (?:тг|telegram|телеграм|max|макс|вк)',
+    # «MAX 🇷🇺»; «MAX:» - заголовок в списке новостей («MAX:\nстанет обязательным…»),
+    # режется как подводка: в конце предложения или поста (ревью 22.10)
+    r'^[\W_]*(?:вк|vk|тг|tg|telegram|телеграм|max|мах|макс)(?:[^\w:]|_)*$',
+    r'\bв сообществе (?:вк|вконтакте)\s*:\W*$', r'\bсмотрите в нашей группе\b', r'\bв нашей группе во?\W*(?:вконтакте|вк)?\W*$',
+    r'\bувидимся в (?:тг|telegram|телеграм|max|макс)',
+    r'\bдля участия в розыгрыше перейдите по ссылке',
+    r'^[\W_]*почему стоит подписаться\W*$', r'\bсохраняй подписку',
+    r'^[\W_]*(?:в )?(?:max|мах|макс|тг|telegram|телеграм)\w* по номеру\W*$', r'^[\W_]*в личные сообщения\W*$',
+    r'\bвсе новости также доступны\b', r'\bпрямая ссылка на канал\b',
+    r'\bвы можете прислать (?:свою )?новост', r'\bспасибо, что отправляете нам\b',
+    r'\bобсуждайте новости в городском чате',
+    r'\bв предложке внутри приложения', r'\bзнаете что-то о происшествии',
+    r'^[\W_]*у вас есть фото или видео\W*$', r'\bесли вы знаете подробности, свяжитесь с нами\W*$',
+    r'\bблагодарим подписчиков за сигнал',
+    r'^[\W_]*ищем очевидцев\W*$', r'\bприсылайте их нам\b', r'^[\W_]*присылайте сороке\b',
+    r'^[\W_]*увидели что-то интересное\b[^.!?]{0,30}\?\W*$',
+    r'^[\W_]*из предложки\W*$', r'[—–-]\s*в (?:дзене|max|максе|вк|телеграме|telegram)\s*:\W*$', r'^\W*[👉➡⬇👇]\W*подробнее\W*$',
+    r'^[\W_]*смотреть выпуск(?: в [\w ]{0,15})?\W*$', r'^[\W_]*что вы могли пропустить за день\b',
+    r'\bочевидцев просят делиться\b.{0,40}\bв коммент', r'\bпишите нам в\W*$', r'^[\W_]*жд[её]м ваших писем в\W*$',
 ]
 _RE_LEFTOVER_CALL = _compile_folded(_LEFTOVER_CALL_PHRASES)
+# Для отдельного предложения строки - без однословных фраз: «1. Telegram. 2. MAX.»
+# в рейтинге мессенджеров - новость (ревью 22.10)
+_ONE_WORD_LEFTOVERS = {r'^[\W_]*(?:вк|vk|тг|tg|telegram|телеграм|max|мах|макс)(?:[^\w:]|_)*$'}
+_PLATFORM_LEAD = r'^[\W_]*(?:вк|vk|тг|tg|telegram|телеграм|max|мах|макс)\s*:\W*$'   # «… ответственности. МАХ:»
+_RE_LEFTOVER_CALL_SENTENCE = _compile_folded(
+    [p for p in _LEFTOVER_CALL_PHRASES if p not in _ONE_WORD_LEFTOVERS] + [_PLATFORM_LEAD])
+_RE_PLATFORM_LEAD = _compile_folded([_PLATFORM_LEAD])
+
+# v0.4.2, 22.10: призывы паблика, которые в новостях не встречаются, - режется
+# предложение любой длины, остальные предложения строки остаются: «Фонтанная
+# площадь в 1995 году. 😍 Ждём ваши фото и видео в предложке: тг и MAX.» - подпись
+# к фото остаётся (целиком строку резать нельзя - это подпись к снимку).
+_STRONG_CALL_PHRASES = [
+    r'\bвы можете (?:отправить|прислать) нам (?:сво[юи] )?(?:фото|видео|новост)',
+    r'\bможно (?:отправить|прислать) нам\b[^.!?]{0,40}\bв (?:наш\w* )?(?:бот|предложк|лс\b|личк)',
+    r'\bмы очень жд[её]м вас в наш\w* (?:бот|предложк|канал|групп|max|мах|макс|тг|telegram|телеграм|вк)',
+    r'\bжд[её]м вас в (?:наш\w* )?(?:(?:max|мах|макс[еу]?|тг|telegram|телеграм\w*|вк)\b|предложк)',
+    r'\b(?:нам|наш\w*) в предложк', r'\bв нашей предложк', r'\b(?:присылайте|присылать|прислать|жд[её]м)[^.!?]{0,60}\bв предложк',
+    r'\bмы хотим собрать в (?:тг|telegram|телеграм)', r'\bбыть нашим подписчиком', r'\bвот ссылка\W*$',
+    r'\bпишите нам вот сюда', r'\bесли и у вас есть\b.{0,100}\bприсылайте',
+    r'\bразместили в нашем (?:телеграм|тг|telegram|max|мах|макс|вк)',
+    r'\bмы развиваем наш\w* (?:новостн\w+ )?(?:канал|паблик|групп\w*) в (?:тг|telegram|телеграм\w*|max|макс\w*|вк)\b', r'\bжд[её]м от вас в наших предложк',
+    r'^[\W_]*чем нас больше, тем больше (?:интересных )?новост', r'\bследите за ситуацией в удобном формате',
+    r'\bвы знаете, кому это отправить', r'^[\W_]*отправь тому, кто\b',     # «перешли другу» - призыв паблика
+    r'\bвыкладываем\b.{0,40}\bв нашу группу в (?:max|мах|макс|вк)\b',
+    r'\bв (?:max|мах|макс)\W+как подписаться\b', r'^[\W_]*найти и подписаться на\b',
+    r'\bпрайс\w* на рекламу (?:в |у нас|вк|тг)', r'\bзаказывайте рекламу\b', r'\bдобавляйте в друзья (?:в )?вк\b',
+]
+# Ссылка, текст которой занимает несколько строк: построчная очистка видела бы
+# только её первую строку («[🎁ТЫ ХОЧЕШЬ…💋\nПробуй…\n@…_bot](t.me/…_bot)»). Что с ней
+# делать - _multiline_link (v0.4.2, 22.10). Без «[» внутри: случайная скобка не
+# захватывает строки до следующей ссылки.
+_RE_MULTILINE_LINK = re.compile(
+    r'(^[^\w\n\[]*)?\[([^\[\]]{0,300}\n[^\[\]]{0,300})\]\(([^)\s]{1,500})\)([^\S\n]*$)?', re.MULTILINE)
+_RE_STRONG_CALL = _compile_folded(_STRONG_CALL_PHRASES)
 LEFTOVER_LINE_MAX_WORDS = 12
 LEFTOVER_REST_MIN_WORDS = 3
 
@@ -417,7 +498,7 @@ _RE_CALL = _compile_folded([r'\b' + p for p in _CALL_ANYWHERE]
 # вырезается только это предложение, вопрос к читателю остаётся.
 _RE_COMMENT_CALL = _compile_folded([
     r'(?:^|[^\w])(?:пишите|напишите|делитесь|поделитесь|расскажите|рассказывайте|сообщайте|скидывайте|'
-    r'оставляйте|присылайте)\b[^.!?\n]{0,60}\bв\s+коммент',
+    r'оставляйте|присылайте|ждем ваш\w*)\b[^.!?\n]{0,60}\bв\s+коммент',
     r'\bв\s+коммент\w*\s*[👇⬇⤵]',
 ])
 
@@ -520,7 +601,7 @@ _RE_ANY_POST = re.compile(r'(?:t|telegram)\.me/(?!c/)[\w-]+/\d+|wall-?\d+_\d+', 
 # Пункт подборки начинается со значка («🔘», «⏺», «•», «▪️», «➡️», «-») или почти
 # весь - текст ссылки. Три коротких предложения подряд со ссылками «как мы писали»
 # - это рассказ, а не подборка (ревью 21.10).
-_RE_ITEM_MARKER = re.compile(r'^\s*(?:[^\w\s\[(«"]|-\s)')
+_RE_ITEM_MARKER = re.compile(r'^\s*(?:[^\w\s\[(«"]|-\s|\[[^\w\]]+\]\()')   # «[🤦‍♂️](t.me/…/1) Делайте…» - значок-ссылка
 
 
 def _visible_words(line: str) -> int:
@@ -622,7 +703,11 @@ def _line_stage(line: str, source: Source) -> str:
         return 'comment_call'
     if _RE_CALL.search(folded):          # раньше защиты: «📸 Прислать новость:»
         return 'call'
-    if _matches_outside_quotes(_RE_LEFTOVER_CALL, s):
+    if _matches_outside_quotes(_RE_STRONG_CALL, s):
+        return 'call_sentence'
+    # фраза с ^…$ узнаётся и как отдельное предложение строки: «Увидели что-то
+    # интересное? Присылайте Сороке 📬» (v0.4.2)
+    if _matches_outside_quotes(_RE_LEFTOVER_CALL, s) or any(_is_leftover_call(x) for x in _sentences(s)[1:]):
         return 'call_leftover'
     if _RE_SUBSCRIBE_START.search(folded) and (_line_has_url(s) or _RE_LEAD_END.search(s) or '|' in s
                                                or len(s.split()) <= SUBSCRIBE_SHORT_WORDS):
@@ -756,8 +841,26 @@ def _is_lead_in(line: str) -> bool:
 _RE_SENTENCE_END = re.compile(
     r'(?<!\bул\.)(?<!\bпр\.)(?<!\bг\.)(?<!\bд\.)(?<!\bт\.)(?<!\bим\.)(?<!\bст\.)(?<!\bпос\.)(?<!\bобл\.)(?<!\bпл\.)'
     r'(?<=[.!?…])(?:\s+|(?=[А-ЯЁA-Z]))')
+# «в 1958 г. 😍 Ждём…» - перед «г.» цифра: это год, а не «г. Тюмень»
+_RE_YEAR_END = re.compile(r'(?<=\d г\.)\s+|(?<=\dг\.)\s+')
 _RE_QUOTE = re.compile(r'«[^»\n]*»|"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]')
 _RE_TRAILING_POINTER = re.compile(r'(?:\s*[☝👇👆👉👈➡⬇⬆🔽🔼▼▲⤵][\U0001F3FB-\U0001F3FF\uFE0F]*)+\s*$')
+
+
+def _sentence_bounds(text: str) -> List[tuple]:
+    """Границы предложений; точка внутри ссылки - не конец предложения:
+    «[Читайте в этом материале. ](https://…)Там же…» (v0.4.2: склейка давала «]( же»)."""
+    links = [m.span() for r in (_RE_MD_LINK_PAREN, _RE_MD_LINK_PIPE, _RE_URL) for m in r.finditer(text)]
+    found = {m.end() for m in _RE_SENTENCE_END.finditer(text)} | {m.end() for m in _RE_YEAR_END.finditer(text)}
+    cuts = set()
+    for c in found:
+        if not any(a < c < b for a, b in links):
+            cuts.add(c)
+    for m in _RE_MD_LINK_PAREN.finditer(text):       # «Ждём фото [в предложке.](url) Театральная…»
+        if m.group(1).rstrip()[-1:] in '.!?…' and m.end() < len(text) and text[m.end()].isspace():
+            cuts.add(m.end() + 1)
+    cuts = sorted(cuts)
+    return list(zip([0] + cuts, cuts + [len(text)], strict=True))
 
 
 def _matches_outside_quotes(regex, text: str) -> bool:
@@ -773,9 +876,7 @@ def _drop_call_sentences(line: str, is_call=None, max_words: int = 0):
     if is_call is None:
         is_call = lambda x: _matches_outside_quotes(_RE_COMMENT_CALL, x)  # noqa: E731
     text = line.strip()
-    cuts = [m.end() for m in _RE_SENTENCE_END.finditer(text)]
-    bounds = list(zip([0] + cuts, cuts + [len(text)], strict=True))
-    sentences = [text[a:b] for a, b in bounds if text[a:b].strip()]
+    sentences = [text[a:b] for a, b in _sentence_bounds(text) if text[a:b].strip()]
     keep = [x for x in sentences
             if not (is_call(x.strip()) and (not max_words or len(x.split()) <= max_words))]
     if not keep or len(keep) == len(sentences):
@@ -791,8 +892,23 @@ def _drop_call_sentences(line: str, is_call=None, max_words: int = 0):
 SIGNATURE_LINE_MAX_WORDS = 12
 
 
+def _sentences(line: str) -> List[str]:
+    text = line.strip()
+    return [text[a:b].strip() for a, b in _sentence_bounds(text) if text[a:b].strip()]
+
+
+def _all_sentences(line: str, is_call, max_words: int) -> bool:
+    """Каждое предложение строки - призыв не длиннее max_words слов."""
+    parts = _sentences(line)
+    return bool(parts) and all(is_call(x) and len(x.split()) <= max_words for x in parts)
+
+
+def _is_strong_call(sentence: str) -> bool:
+    return _matches_outside_quotes(_RE_STRONG_CALL, sentence)
+
+
 def _is_leftover_call(sentence: str) -> bool:
-    return _matches_outside_quotes(_RE_LEFTOVER_CALL, sentence)
+    return _matches_outside_quotes(_RE_LEFTOVER_CALL_SENTENCE, sentence)
 
 
 def _is_weak_signature(sentence: str) -> bool:
@@ -867,10 +983,36 @@ def _digest_lines(lines: List[str], source: Source) -> set:
     return found
 
 
+def _multiline_link(m, source: Source, trace) -> str:
+    """Ссылка с текстом в несколько строк (ревью 22.10).
+    - Текст пуст («нет__[\n\n](t.me/…)📲») - ссылки нет, вместо неё разрыв строки или
+      пробел внутри предложения («Подробности[\n](…) мэр рассказал»).
+    - Одна на своих строках и ведёт «к нам» (канал, MAX, приглашение, бот, свой пост) -
+      вырезается вся, как строка-ссылка: «[🎁ТЫ ХОЧЕШЬ…\nПробуй…\n@…_bot](t.me/…_bot)».
+    - Иначе - однострочная ссылка, дальше решается как любая: «сообщил [глава\nрайона
+      Иван Петров](t.me/…)», «[Губернатор подписал указ\n](t.me/gubernator/123)» -
+      слова остаются."""
+    head, body, url, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+    if not body.strip():               # «нет__[\n\n](t.me/…)📲 …»: ссылки нет, разрыв строки остаётся
+        trace.append(('link', m.group(0).replace('\n', ' ')))
+        before, after = m.string[:m.start()].rstrip('*_ '), m.string[m.end():]
+        joined = before[-1:].isalnum() and after.lstrip(' ')[:1].islower()
+        return (head or '') + (' ' if joined else '\n')     # «Подробности[\n](…) мэр рассказал» - одна строка
+    elif head is not None and tail is not None and (
+            _RE_PROMO_TARGET.search(url) or _RE_CHANNEL_TARGET.search(url) or _is_own_post(url, source)):
+        for part in m.group(0).split('\n'):
+            if part.strip():
+                trace.append(('link', part))
+        return '\n'
+    return (head or '') + '[' + ' '.join(body.split()) + '](' + url + ')' + (tail or '')
+
+
 def _clean_once(text: str, source: Source, trace) -> str:
     # Обрубленная в конце markdown-ссылка - режем сразу
     while _RE_MD_LINK_BROKEN_TAIL.search(text):
         text = _RE_MD_LINK_BROKEN_TAIL.sub('', text).rstrip()
+
+    text = _RE_MULTILINE_LINK.sub(lambda m: _multiline_link(m, source, trace), text)
 
     # Убираем Markdown bold/italic и одиночные **
     text = re.sub(r'\*\*(.+?)\*\*', r'\1', text, flags=re.DOTALL)
@@ -902,6 +1044,13 @@ def _clean_once(text: str, source: Source, trace) -> str:
             if rest is not None:         # призыв - одно предложение из нескольких; остальное не трогаем
                 trace.append(('comment_call', line))
                 line, stage = rest, ''
+        elif stage == 'call_sentence':
+            rest = _drop_call_sentences(line, _is_strong_call)
+            if rest is not None and _visible_words(rest) > LEFTOVER_REST_MIN_WORDS:
+                trace.append(('call', line))
+                line, stage = rest, ''
+            else:
+                stage = 'call'
         elif stage == 'call_leftover':
             # сначала только предложение-призыв («…рассказал о планах. Ответ мэрии
             # читайте» - остаётся первое); строка из одного такого предложения до
@@ -912,8 +1061,9 @@ def _clean_once(text: str, source: Source, trace) -> str:
                 line, stage = rest, ''
             elif rest is not None:           # остаток - тоже огрызок: «Есть новость? Присылайте сюда»
                 stage = 'call'
-            elif _visible_words(line) <= LEFTOVER_LINE_MAX_WORDS:
-                stage = 'call'
+            elif (_visible_words(line) <= LEFTOVER_LINE_MAX_WORDS
+                  or _all_sentences(line, _is_leftover_call, LEFTOVER_LINE_MAX_WORDS)):
+                stage = 'call'           # «❗️Ищем очевидцев! Если вы … присылайте их нам в предложку!»
             else:
                 stage = ''
         elif stage == 'signature_weak':
@@ -977,9 +1127,10 @@ def _clean_once(text: str, source: Source, trace) -> str:
             empty_count = 0
             result_lines.append(line)
 
-    while result_lines and (result_lines[-1].strip() == '' or _RE_NO_TEXT.match(result_lines[-1])):
+    while result_lines and (result_lines[-1].strip() == '' or _RE_NO_TEXT.match(result_lines[-1])
+                            or _RE_PLATFORM_LEAD.search(_fold(result_lines[-1].strip()))):
         if result_lines[-1].strip():
-            trace.append(('leftover', result_lines[-1]))    # «🙏», «😊😊😊» в конце поста
+            trace.append(('leftover', result_lines[-1]))    # «🙏», «😊😊😊», «💙 ВК:» в конце поста
         result_lines.pop()
 
     # «источник …» последней строкой — чужой канал (см. _RE_SOURCE_CREDIT);
