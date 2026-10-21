@@ -857,3 +857,186 @@ def test_lead_in_above_a_call_without_a_link_stays():
 
 def test_or_on_our_site_is_a_leftover():
     assert clean_text(f"{NEWS}\n🌐или на нашем сайте") == NEWS
+
+
+# --- v0.4.1, 21.10: split calls and leftovers found on the posts of both bots ----------------
+# news_parser's measurement (10840 posts) and a search over both bots (18600 posts). The
+# owner's decision of 21.10: a short leftover line goes rather than stays as junk.
+
+SPLIT_CALLS = {
+    "ещё больше важного": ("Ещё больше важного\nи интересного тут:\n📲[MAX](https://max.ru/x) "
+                           "📱[ВКонтакте](https://vk.ru/x)"),
+    "тг замедлили": "⚡️ ТГ замедлили.\nНа всякий случай подпишись на наш канал [в MAX](https://max.ru/x)",
+    "присылайте в бот": ("Свои новости присылайте к нам в бот @syzran_online_bot\n🚨 Внимание! Оперативный "
+                         "канал для отслеживания ситуации:\n⚡️ [Сызрань Online](https://max.ru/syzran_tyt) – "
+                         "экстренные новости"),
+    "больше жести здесь": "Больше ЖЕСТИ публикуем ЗДЕСЬ 🇷🇺\n👇🏻👇🏻👇🏻\nhttps://max.ru/zhest_rostov_61",
+    "присылайте сюда": "Есть новость? Присылайте ➡️[сюда](https://t.me/from_friazino_bot)",
+    "читайте в канале max": "👉Еще больше новостей из Сызрани читайте в канале [MAX СЫЗРАНЬ](https://max.ru/syzranvip)",
+    "канал есть в мах": "Канал Окувандык есть в [МАХ](https://max.ru/okuvandyk)",
+    "отправьте сюда": "👉 Отправьте вашу дату рождения (например: 12.04.1985) сюда:\nhttps://vk.com/app5898182",
+    "вы можете присылать": "Вы можете присылать сообщения в любое время, и мы всегда вам поможем.",
+    "наши каналы": "Наши каналы\nhttps://t.me/remont_balkona_Moskva",
+    "max-канал": 'MAX-канал "Подслушано в Ярославле" (18+):\nhttps://max.ru/yarchat',
+    "вестник киберполиции": "Еще больше полезной информации – в Вестнике Киберполиции России",
+    "в наших профильных каналах": "🔴Оперативно о ЧП и ситуации в городе в наших профильных каналах👇",
+    "читайте в этом материале": "Читайте в этом материале, почему возник финансовый конфликт",
+    "по ссылке": "Изучаем список по ссылке.",
+    "подписаться на мой канал": "Пожалуйста, можете подписаться на мой канал по ссылке ниже.",
+    "тг / канал": "📹ТГ / ЧС Тюмень",
+    "автор | max": "📷Роман Паськов | MAX",
+    "новости 24/7": "Новости 24/7⠀",
+}
+
+
+@pytest.mark.parametrize("tail", SPLIT_CALLS.values(), ids=SPLIT_CALLS.keys())
+def test_split_call_and_leftover_lines_are_cut(tail):
+    assert clean_text(f"{NEWS}\n\n{tail}") == NEWS
+
+
+def test_reaction_poll_is_cut_but_a_single_emoji_line_stays():
+    poll = "👍 — Да, здоровье молодежи важнее\n👎 — Нет, запреты не решат проблему"
+    assert clean_text(f"{NEWS}\n\n{poll}") == NEWS
+    assert clean_text(f"{NEWS}\n\n🔥 — главное событие недели") == f"{NEWS}\n\n🔥 — главное событие недели"
+    places = "📍 — ул. Ленина, 5\n📍 — пр. Мира, 10"
+    assert clean_text(f"{NEWS}\n\n{places}") == f"{NEWS}\n\n{places}"
+
+
+def test_headline_with_an_emoji_invite_link_stays():
+    text = "[😴](https://t.me/+fEvrII0otKY2YTdi) Международный день ленивца отмечается сегодня"
+    assert clean_text(f"{text}\n\n{NEWS}") == f"😴 Международный день ленивца отмечается сегодня\n\n{NEWS}"
+
+
+def test_cut_address_leaves_no_empty_quotes_or_space_before_a_dot():
+    """The owner's decision of 21.10: an address in a sentence goes, the stub stays."""
+    assert clean_text('Как рассказала "116. RU" фармацевт, спрос вырос.') == "Как рассказала фармацевт, спрос вырос."
+    assert clean_text("Это следует из данных сервиса hh.ru.") == "Это следует из данных сервиса."
+    assert clean_text("Депутат в беседе с «Газетой.Ru» посоветовал отдыхать.") == "Депутат в беседе с посоветовал отдыхать."
+
+
+@pytest.mark.parametrize("line", [
+    "Губернатор провёл прямую линию в MAX",
+    "❓ Как вам успех нашей чемпионки?",
+    "Почему у всех глючит ВК?",
+    "Читайте интервью ниже: глава города ответил на вопросы жителей.",
+    "Больше всего воришек тянет на сладкое...",
+])
+def test_v041_news_lines_stay(line):
+    assert clean_text(f"{NEWS}\n{line}\n{NEWS}") == f"{NEWS}\n{line}\n{NEWS}"
+
+
+def test_short_line_with_a_max_link_is_a_footer():
+    """Real lines (news_parser 21.10): a list of the source's channels and a credit
+    with a MAX link - only the short promo-link rule cuts them."""
+    assert clean_text(f"{NEWS}\n\n****➡️****  ****MAX.ru/RndCHP**** - ЧП Ростов") == NEWS
+    assert clean_text(f"{NEWS}\n\n📹 `Следком Югры,` `https://max.ru/id8601043081_gos/AaE-QOPYX1I`") == NEWS
+    line = "Обзор недели от редакции [Город Онлайн](https://max.ru/gorod) уже вышел"
+    assert clean_text(f"{NEWS}\n\n{line}").endswith("уже вышел")
+
+
+def test_line_without_a_cut_keeps_its_spacing():
+    line = "Во-первых :отсутствует указатель , во-вторых нет освещения ."
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\n{line}"
+
+
+def test_long_line_ending_by_link_stays():
+    line = "Полный список адресов отключения горячей воды на этой неделе опубликован по ссылке"
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\n{line}"
+
+
+# --- v0.4.1 review, 21.10: leftover phrases cut only short lines; polls only reactions -------
+
+NEWS_KEPT_041 = {
+    "цитата: в наших каналах": ("Полиция Казани задержала двух администраторов. «Подобные случаи мы фиксировали "
+                                "в наших городских каналах и раньше», — рассказали в МВД. Возбуждено уголовное дело."),
+    "торговые идеи": "Жительница Сургута перевела мошенникам 1,2 млн рублей. Аферисты в чате публиковали торговые идеи.",
+    "каналы продаются": "Суд оштрафовал администратора паблика: каналы продаются на биржах рекламы без маркировки.",
+    "быть подписанным в новости": ("Чтобы получать оповещения, достаточно быть подписанным на официальный канал МЧС. "
+                                   "При реальной угрозе включат сирены."),
+    "листай вправо": "Листай вправо, чтобы увидеть, как изменилась набережная за 10 лет.",
+    "вестник киберполиции": "В вестнике киберполиции рассказали о новой схеме мошенников.",
+    "max-канал пресс-службы": "Пресс-служба зарегистрировала MAX-канал для оперативных оповещений жителей.",
+    "в нашу группу в вк": "В нашу группу в ВК пришло 200 обращений о ямах, сообщил глава района.",
+    "присылать через госуслуги": "Вы можете присылать сообщения о ямах через портал «Госуслуги».",
+    "рассылка экстренные новости": "В МЧС запустили рассылку «Экстренные новости»",
+    "тг замедлили в новости": "Пользователи жалуются: ТГ замедлили",
+    "не переходите по ссылке": "Не переходите по ссылке.",
+    "мошенники по ссылке": "Мошенники просят пройти опрос по ссылке",
+    "медали": "🥇 соревнований досталось Дадаеву,\n🥈– Луизе Ахсаровой,\n🥉– Никите Фёдорову и Виктору Тулукину.",
+    "список с ромбиками": "Новые правила:\n🔹 — штраф за парковку\n🔹 — эвакуация машин",
+    "список с галочками": "✅ — бесплатный проезд\n✅ — скидка на ЖКХ\n✅ — путёвки",
+}
+
+
+@pytest.mark.parametrize("text", NEWS_KEPT_041.values(), ids=NEWS_KEPT_041.keys())
+def test_v041_review_news_stays(text):
+    assert clean_text(f"{NEWS}\n{text}") == f"{NEWS}\n{text}"
+
+
+def test_leftover_phrase_in_a_long_line_cuts_only_its_sentence():
+    line = "В Тюмени откроется пункт бесплатной вакцинации, при себе нужно иметь паспорт и полис ОМС. Записаться можно здесь."
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\nВ Тюмени откроется пункт бесплатной вакцинации, при себе " \
+        "нужно иметь паспорт и полис ОМС."
+
+
+def test_poll_question_goes_with_the_poll():
+    assert clean_text(f"{NEWS}\n\nУзнали улицу?\n👍 — Да\n👎 — Нет") == NEWS
+
+
+def test_hashtag_cut_does_not_touch_author_spacing_or_adjacent_quotes():
+    assert clean_text(f'{NEWS}\nФинал между командами "Спартак" "Зенит" перенесли #футбол') == \
+        f'{NEWS}\nФинал между командами "Спартак" "Зенит" перенесли'
+    assert clean_text(f"{NEWS}\nВо-первых :отсутствует указатель #дороги") == f"{NEWS}\nВо-первых :отсутствует указатель"
+
+
+@pytest.mark.parametrize("signature", ["Кузница Новостей", "Новости 24/7", "источник СВЕТ💡Сургут ХМАО"])
+def test_signatures_of_05_10_are_cut(signature):
+    """#79, "Done when": the signatures found on 05.10 that had no hand rule."""
+    assert clean_text(f"{NEWS}\n\n{signature}") == NEWS
+
+
+# --- v0.4.1 review round 2, 21.10 ---------------------------------------------------------
+
+@pytest.mark.parametrize("line", [
+    "Аферисты предлагают перейти по ссылке.",
+    "Пенсионерка прошла по ссылке.",
+    "Публикуем здесь список улиц, где завтра отключат воду:",
+    "Сирены включат, если придут экстренные новости.",
+    "Жители могут пожаловаться на яму, написать в ВК",
+    "Ещё больше важного губернатор рассказал на пресс-конференции: тарифы вырастут на 9%.",
+    "Админ паблика писал подписчикам: “Больше жести публикуем здесь”.",
+    "Итоги опроса:\n👍 — 1240 голосов (80%)\n👎 — 310 (20%)",
+])
+def test_round_2_news_stays(line):
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\n{line}"
+
+
+def test_tidy_only_around_the_cut_address():
+    assert clean_text(f"{NEWS}\nСчёт 2 : 1, смайл :) и ссылка hh.ru.") == f"{NEWS}\nСчёт 2 : 1, смайл :) и ссылка."
+    assert clean_text(f"{NEWS}\nПодробнее на сайте проекта: выход31.рф.") == f"{NEWS}\nПодробнее на сайте проекта."
+    assert clean_text(f"{NEWS}\nСвяжитесь с нами — @city_bot.") == f"{NEWS}\nСвяжитесь с нами."
+
+
+def test_dropping_a_call_sentence_keeps_initials_and_drops_short_remainders():
+    assert clean_text(f"{NEWS}\nГубернатор А.В. Моор рассказал о планах. Ответ мэрии читайте") == \
+        f"{NEWS}\nГубернатор А.В. Моор рассказал о планах."
+    assert clean_text(f"{NEWS}\nЕсть новость? Присылайте ➡️ сюда") == NEWS
+
+
+def test_poll_with_blank_lines_and_a_vote_lead_in():
+    assert clean_text(f"{NEWS}\n\nГолосуем:\n\n👍 — да\n\n👎 — нет") == NEWS
+
+
+def test_poll_question_glued_to_news_keeps_the_news():
+    text = f"{NEWS}\n\nВо дворе на Рассветной заметили сову. Признавайтесь, кто видел?\n👍 — я\n👎 — не я"
+    assert clean_text(text) == f"{NEWS}\n\nВо дворе на Рассветной заметили сову."
+
+
+def test_long_single_sentence_with_a_leftover_phrase_stays():
+    line = "Мэрия напомнила, что подать заявление на компенсацию за отопление и горячую воду пенсионерам можно здесь"
+    assert clean_text(f"{NEWS}\n{line}") == f"{NEWS}\n{line}"
+
+
+def test_list_with_one_repeated_reaction_is_not_a_poll():
+    lst = "👍 — отремонтировали дорогу на Ленина\n👍 — открыли сквер у школы"
+    assert clean_text(f"{NEWS}\n\n{lst}") == f"{NEWS}\n\n{lst}"

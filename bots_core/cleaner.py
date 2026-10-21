@@ -92,6 +92,8 @@ _SIGNATURE_PHRASES = [
     r'^\W*видео в комментариях\W*$',                 # видео осталось в ВК, в MAX его нет
     # --- 06.10, #79: самореклама, которую раньше ловили слова "розыгрыш"/"выиграйте"
     r'в нашем (?:max|макс)\b',                       # "Розыгрыш в нашем МАКС", "Смотрите в нашем MAX"
+    # --- #79 «Готово, когда»: подписи 05.10 без ручного правила
+    r'^\W*кузница новостей\W*$',
 ]
 
 
@@ -256,6 +258,9 @@ def _line_word_count(line: str) -> int:
     return len(clean.split())
 
 
+_CUT = '\x00'      # место вырезанного адреса: подчистка только вокруг него
+
+
 def _strip_links_inline(line: str) -> str:
     """Убирает ссылки из строки оставляя текст."""
     # [текст](url) → текст
@@ -264,14 +269,21 @@ def _strip_links_inline(line: str) -> str:
     # пропадало: «Благодарим [vk.ru/…|Владимира Андреева], директора стадиона» -
     # «Благодарим, директора стадиона».
     line = _RE_MD_LINK_PIPE.sub(r'\2', line)
-    # Прямые URL
-    line = _RE_URL.sub('', line)
-    # @упоминание вырезаем точечно, не всю строку целиком
-    line = _RE_MENTION.sub('', line)
-    # id123 / club123 / public123 — так же точечно
-    line = _RE_VK_ADDRESS.sub('', line)
+    # Прямые URL, @упоминания, id123 / club123 / public123 - точечно, на их место метка
+    line = _RE_URL.sub(_CUT, line)
+    line = _RE_MENTION.sub(_CUT, line)
+    line = _RE_VK_ADDRESS.sub(_CUT, line)
     # Хэштеги
     line = re.sub(r'#\w+', '', line)
+    if _CUT in line:
+        # следы вырезанного адреса - только у метки (21.10): пустые кавычки и скобки
+        # («Как рассказала "" фармацевт»), пробел перед знаком («сервиса .»), знак
+        # перед точкой («на сайте проекта:.»). Авторский текст в других местах строки
+        # не правится («Во-первых :отсутствует», «Счёт 2 : 1»).
+        line = re.sub(r'«\s*' + _CUT + r'\s*»|"\s*' + _CUT + r'\s*"|\(\s*' + _CUT + r'\s*\)', _CUT, line)
+        line = re.sub(r'\s*' + _CUT + r'\s*([,.;:!?])', r'\1', line)
+        line = re.sub(r'\s*[:—–-]\s*\.$', '.', line)
+        line = line.replace(_CUT, ' ')
     line = re.sub(r'\s{2,}', ' ', line)  # схлопываем двойной пробел после вырезания
     return line.strip()
 
@@ -349,9 +361,6 @@ _CALL_ANYWHERE = [
     r'пишите нам в (?:лс|личн|личк|бот|комментар|предложк|max|мах|макс|тг|телеграм|вк)',
     r'(?:в|на) нашем канале\b', r'публикуем(?: [\w-]+){0,3} в нашем\b',
     r'единственный настоящий канал',
-    r'по вопросам (?:рекламы|сотрудничества|размещения рекламы)\b',
-    r'следите за нами\b',
-    r'следите за новостями\W{0,3}(?:[\w-]+\W+){0,2}(?:в|на)\s+(?:max|мах|макс|тг|telegram|телеграм|вк|нашем|нашей)\b',
 ]
 _CALL_AT_START = [
     # «Присылайте нам…», «присылайте новости в бот»; «Присылайте показания счётчиков
@@ -369,6 +378,35 @@ _CALL_AT_START = [
     r'(?:ещ[её] )?больше(?! \d)\b.{0,40}\b(?:новост\w*|видео)\b.{0,50}'
     r'\b(?:в нашем|в нашей|у нас в|в источнике)\b',
 ]
+# v0.4.1, 21.10: остатки призывов, найденные на постах обоих ботов (news_parser 10840,
+# max_parser 8675): разорванные на две строки и редкие формулировки. Как слабые фразы
+# подписей: строку до LEFTOVER_LINE_MAX_WORDS слов режут целиком, в длинной - только
+# своё короткое предложение, внутри кавычек не срабатывают (ревью 21.10: целые
+# абзацы новостей с «в наших городских каналах» в цитате).
+_LEFTOVER_CALL_PHRASES = [
+    r'^[\W_]*ещ[её] больше важного\W*(?:и интересного тут\W*)?$', r'^[\W_]*и интересного тут\W*$',
+    r'\bбольше жести публикуем', r'\bпубликуем здесь\W*$',
+    r'\bприсылайте(?: [\w-]+){0,3} (?:к нам )?в (?:наш )?бот', r'\bприсылайте\W*(?:➡|👉|⬇|👇)?\W*сюда\b',
+    r'\bбольше новостей\b.{0,40}\bчитайте в канале', r'\bканал\b.{0,40}\bесть в (?:max|мах|макс)\b',
+    r'^[\W_]*(?:тг|телеграм\w*|telegram) замедлили\W*$', r'\s[—–-]\s*экстренные новости\W*$',
+    r'\bотправьте\b.{0,60}\bсюда\W*$', r'\bподробнее читайте на\b.{0,10}\bсайте',
+    r'\bвы можете присылать (?:сообщения|новост)\w* в любое время', r'^[\W_]*наши каналы\W*$',
+    r'\bможно здесь\W*$', r'^[\W_]*постоянная ссылка на результаты', r'\bсмотрите новости твк',
+    r'\bскидки и акции на рекламу', r'\bищите в нашей группе', r'\bрегистрируйся по ссылке',
+    r'^[\W_]*(?:наш )?(?:max|мах|макс)-канал\b', r'\b(?:информации|советов)\W*[—–-]?\s*в вестнике киберполиции',
+    r'\bне жди, пока важная новость', r'^[\W_]*написать в (?:max|мах|макс|тг|telegram|вк)\W*$',
+    r'\bузнать подробности о работе\b.{0,20}\bлистай вправо', r'\bзабирайте пока есть',
+    r'^[\W_]*быть подписанным на', r'\bвыкладываем\b.{0,40}\bв нашу группу в (?:max|мах|макс|вк)\b',
+    r'^[\W_]*тг\s*/', r'^[^|\n]{0,40}\s\|\s*(?:max|мах|макс|вк|тг)\W*$',
+    r'\bподписаться на мой канал', r'\bнапишите нам\W{0,3}[—–-]?\W*$', r'\bподробнее на нашем сайте\W*$',
+    r'\bв наших профильных каналах\b', r'\bзарегистрироваться тут',
+    r'\bиз канала\b.{0,40}\bв (?:max|мах|макс)\W*$',
+    r'^[\W_]*читайте в (?:этом|нашем) (?:материале|тексте)', r'\bчитайте\W*$', r'^[\W_]*новости 24/7\W*$',
+]
+_RE_LEFTOVER_CALL = _compile_folded(_LEFTOVER_CALL_PHRASES)
+LEFTOVER_LINE_MAX_WORDS = 12
+LEFTOVER_REST_MIN_WORDS = 3
+
 _RE_SUBSCRIBE_START = _compile_folded([r'^[\W_]*подписаться\b'])
 SUBSCRIBE_SHORT_WORDS = 4         # «ПОДПИСАТЬСЯ НА РАДАР»
 _RE_CALL = _compile_folded([r'\b' + p for p in _CALL_ANYWHERE]
@@ -442,6 +480,13 @@ _RE_READ_MORE = _compile_folded([
 # Одно слово «Подробнее», «Ссылка» - огрызок только там, где была ссылка:
 # «Подробности:» над списком без ссылки - заголовок списка.
 _RE_LONE_REFERENCE = _compile_folded([r'^\W*(?:подробнее|подробности|читать далее|ссылка)\W*$'])
+# «Изучаем список по ссылке.», «Регистрация на личный приём по ссылке.» - ссылки нет (21.10)
+_RE_BY_LINK = _compile_folded([
+    r'\b(?:можно|узна\w+|ознаком\w+|изуча\w+|регистрац\w+|расписани\w+|календар\w+|рассказали|смотр\w+'
+    r'|перейдите|переходите|список|подробн\w+|участ\w+|запис\w+)\b.{0,40}\bпо ссылке\W*$'])
+BY_LINK_MAX_WORDS = 6
+# «Не переходите по ссылке.», «Мошенники просят пройти опрос по ссылке» - новость
+_RE_BY_LINK_NEWS = _compile_folded([r'\bне\b', r'мошенн', r'\bпереш(?:ел|ла|ли)\b', r'\bпрос(?:ят|ил\w*)\b'])
 _RE_BRACKET_REFERENCE = _compile_folded([r'^\W*\[(?:ссылка|подробнее|читать|тут)\]\W*$'])  # «[Ссылка]» без адреса
 
 # Ссылки в строке: [текст](url), [url|текст] (VK), голый адрес. Границы длины -
@@ -464,6 +509,7 @@ _RE_PROMO_TARGET = re.compile(
 # подряд идущих строк-пунктов со ссылкой на свои посты - режется целиком. Пункт -
 # заголовок, а не новость: не длиннее DIGEST_ITEM_MAX_WORDS слов. Новость со
 # ссылкой «как мы писали ранее» внутри длиннее (ревью 21.10).
+PROMO_LINK_LINE_MAX_WORDS = 5
 DIGEST_MIN_LINES = 3
 DIGEST_ITEM_MAX_WORDS = 20
 # Ссылка на отдельный пост любого канала или группы: t.me/имя/123, vk.ru/wall-1_2.
@@ -510,6 +556,17 @@ def _is_foreign(url: str, source: Source) -> bool:
     """Ссылка на статью или запись чужого источника, или упоминание VK вида
     id123/club123 (у него в строке остаётся имя)."""
     return not (_RE_CHANNEL_TARGET.search(url) or _RE_PROMO_TARGET.search(url) or _is_own_post(url, source))
+
+
+def _has_worded_promo_link(line: str) -> bool:
+    """В строке ссылка в MAX, по приглашению или в бот, и у неё есть текст из букв
+    или это голый адрес. Ссылка-эмодзи у заголовка («[😴](t.me/+…) Международный
+    день ленивца») вырезается сама, заголовок остаётся."""
+    for m in _RE_MD_LINK_PAREN.finditer(line):
+        if _RE_PROMO_TARGET.search(m.group(0)) and re.search(r'[^\W\d_]', m.group(1)):
+            return True
+    bare = _RE_MD_LINK_PAREN.sub(' ', line)
+    return any(_RE_PROMO_TARGET.search(u) for u in _link_targets(bare))
 
 
 def _is_own_post(url: str, source: Source) -> bool:
@@ -565,6 +622,8 @@ def _line_stage(line: str, source: Source) -> str:
         return 'comment_call'
     if _RE_CALL.search(folded):          # раньше защиты: «📸 Прислать новость:»
         return 'call'
+    if _matches_outside_quotes(_RE_LEFTOVER_CALL, s):
+        return 'call_leftover'
     if _RE_SUBSCRIBE_START.search(folded) and (_line_has_url(s) or _RE_LEAD_END.search(s) or '|' in s
                                                or len(s.split()) <= SUBSCRIBE_SHORT_WORDS):
         return 'call'                    # «Подписаться на ЧП Нижневартовск -», «🔴 Подписаться | …»
@@ -609,6 +668,12 @@ def _line_stage(line: str, source: Source) -> str:
         return 'platform'
     if _RE_NO_TEXT.match(s) and not _RE_PICTOGRAPH.search(s):   # «____», «[», «⠀»
         return 'leftover'
+    # Короткая строка со ссылкой в MAX, по приглашению или в бот - подпись, даже если
+    # текст ссылки - название («⚡️ [Сызрань Online](max.ru/…) – экстренные новости»,
+    # 21.10). Решение владельца 21.10: лучше потерять короткую строку, чем оставить мусор.
+    if (_has_worded_promo_link(s)
+            and len(re.findall(r'\w+', visible)) <= PROMO_LINK_LINE_MAX_WORDS):
+        return 'link'
     if targets or _line_has_url(s):
         # Ссылка на чужую статью или упоминание VK с именем - слова ссылки часть
         # строки: «В Челябинске открыли [мост на Черкасской]» - заголовок. Ссылка на
@@ -623,6 +688,9 @@ def _line_stage(line: str, source: Source) -> str:
     if _RE_MENTION.search(s) and len(_RE_MENTION.sub('', s).split()) <= 3:
         return 'link'
     if _RE_READ_MORE.search(folded) or _RE_BRACKET_REFERENCE.search(folded):
+        return 'leftover'
+    if (_RE_BY_LINK.search(folded) and len(re.findall(r'\w+', visible)) <= BY_LINK_MAX_WORDS
+            and not _RE_BY_LINK_NEWS.search(folded)):
         return 'leftover'
     return ''
 
@@ -688,7 +756,7 @@ def _is_lead_in(line: str) -> bool:
 _RE_SENTENCE_END = re.compile(
     r'(?<!\bул\.)(?<!\bпр\.)(?<!\bг\.)(?<!\bд\.)(?<!\bт\.)(?<!\bим\.)(?<!\bст\.)(?<!\bпос\.)(?<!\bобл\.)(?<!\bпл\.)'
     r'(?<=[.!?…])(?:\s+|(?=[А-ЯЁA-Z]))')
-_RE_QUOTE = re.compile(r'«[^»\n]*»|"[^"\n]*"')
+_RE_QUOTE = re.compile(r'«[^»\n]*»|"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]')
 _RE_TRAILING_POINTER = re.compile(r'(?:\s*[☝👇👆👉👈➡⬇⬆🔽🔼▼▲⤵][\U0001F3FB-\U0001F3FF\uFE0F]*)+\s*$')
 
 
@@ -704,12 +772,16 @@ def _drop_call_sentences(line: str, is_call=None, max_words: int = 0):
     max_words - режется только предложение не длиннее (0 - любое)."""
     if is_call is None:
         is_call = lambda x: _matches_outside_quotes(_RE_COMMENT_CALL, x)  # noqa: E731
-    sentences = [x for x in _RE_SENTENCE_END.split(line.strip()) if x]
+    text = line.strip()
+    cuts = [m.end() for m in _RE_SENTENCE_END.finditer(text)]
+    bounds = list(zip([0] + cuts, cuts + [len(text)], strict=True))
+    sentences = [text[a:b] for a, b in bounds if text[a:b].strip()]
     keep = [x for x in sentences
-            if not (is_call(x) and (not max_words or len(x.split()) <= max_words))]
+            if not (is_call(x.strip()) and (not max_words or len(x.split()) <= max_words))]
     if not keep or len(keep) == len(sentences):
         return None
-    return _RE_TRAILING_POINTER.sub('', ' '.join(keep))       # стрелка указывала на призыв
+    # исходные разделители сохраняются: «А.В. Моор» не становится «А. В. Моор»
+    return _RE_TRAILING_POINTER.sub('', ''.join(keep).strip())       # стрелка указывала на призыв
 
 
 # Подпись - строка короткая. В длинной строке фраза подписи или призыва режет
@@ -719,8 +791,56 @@ def _drop_call_sentences(line: str, is_call=None, max_words: int = 0):
 SIGNATURE_LINE_MAX_WORDS = 12
 
 
+def _is_leftover_call(sentence: str) -> bool:
+    return _matches_outside_quotes(_RE_LEFTOVER_CALL, sentence)
+
+
 def _is_weak_signature(sentence: str) -> bool:
     return bool(_RE_WEAK_SIGNATURE.search(_fold(sentence)))
+
+
+# Голосование реакциями: «🔥 — если он есть в планах», «👎 - слишком жестко», две и
+# больше таких строк подряд (21.10). Одна строка «📍 — ул. Ленина» не трогается.
+# Только эмодзи-реакции: медали, ✅, цветные круги, 🔹, ➕/➖, погода и транспорт в
+# списках новостей - не голосование (ревью 21.10: «🥈– Луизе Ахсаровой» - медали).
+_REACTIONS = '👍👎❤🔥🤔😡😢😭🤬🙏💔💩🤡😂😁😱👀🗿🤩🤣💯😐😍🥰😮😀😃😄😆🤯🥺😤😠🤮🤷🙈🫡🤝👏💪🏆😴🥱🤨😎😇😈🫶❤️‍🔥'
+_RE_REACTION_OPTION = re.compile(
+    r'^\s*(?:_{2})?([' + _REACTIONS + r'])[\U0001F3FB-\U0001F3FF\uFE0F\u200d]*(?:_{2})?\s*[—–-]\s*\S.{0,70}$')
+REACTION_MIN_LINES = 2
+
+
+def _reaction_poll_lines(lines: List[str], questions: dict = None) -> set:
+    """Строки голосования. questions - сюда кладётся строка над голосованием без
+    вопроса в конце, если вопрос - не вся строка: {номер: что от строки остаётся}."""
+    questions = {} if questions is None else questions
+    found: set = set()
+    run: List[int] = []
+    for i, line in enumerate(lines + ['x']):
+        s = line.strip()
+        if not s and run:
+            continue                      # пустая строка между вариантами
+        m = _RE_REACTION_OPTION.match(s) if s else None
+        if m and not re.search(r'\d|%', s):  # «👍 — 1240 голосов (80%)» - итоги опроса, новость
+            run.append((i, m.group(1)))
+            continue
+        if len(run) >= REACTION_MIN_LINES and len({e for _, e in run}) == len(run):   # разные реакции
+            found.update(k for k, _ in run)
+            # вопрос голосования над вариантами («Узнали улицу?»)
+            above = next((k for k in range(run[0][0] - 1, -1, -1) if lines[k].strip()), None)
+            q = lines[above].strip() if above is not None else ''
+            if q and len(q.split()) <= POLL_QUESTION_MAX_WORDS and (
+                    q.endswith('?') or re.match(r'^\W*голосу\w*\W*$', _fold(q))):
+                ends = [m.end() for m in _RE_SENTENCE_END.finditer(q)]
+                parts = [q[x:y].strip() for x, y in zip([0] + ends, ends + [len(q)], strict=True)]
+                if not ends or all(p.endswith('?') for p in parts if p):   # «Голосуем:», «Узнали улицу?»
+                    found.add(above)          # вопрос - вся строка
+                else:                         # «Во дворе заметили сову. Признавайтесь, кто видел?»
+                    questions[above] = q[:ends[-1]].strip()
+        run = []
+    return found
+
+
+POLL_QUESTION_MAX_WORDS = 12
 
 
 def _digest_lines(lines: List[str], source: Source) -> set:
@@ -759,6 +879,11 @@ def _clean_once(text: str, source: Source, trace) -> str:
 
     lines = text.split('\n')
     digest = _digest_lines(lines, source)
+    poll_questions: dict = {}
+    poll = _reaction_poll_lines(lines, poll_questions)
+    for k, rest in poll_questions.items():
+        trace.append(('poll', lines[k]))
+        lines[k] = rest
 
     kept: List = [None] * len(lines)         # очищенная строка или None - вырезана
     stages: List[str] = [''] * len(lines)
@@ -767,12 +892,30 @@ def _clean_once(text: str, source: Source, trace) -> str:
             trace.append(('digest', line))
             stages[i] = 'digest'
             continue
+        if i in poll:
+            trace.append(('poll', line))
+            stages[i] = 'poll'
+            continue
         stage = _line_stage(line, source)
         if stage == 'comment_call':
             rest = _drop_call_sentences(line)
             if rest is not None:         # призыв - одно предложение из нескольких; остальное не трогаем
                 trace.append(('comment_call', line))
                 line, stage = rest, ''
+        elif stage == 'call_leftover':
+            # сначала только предложение-призыв («…рассказал о планах. Ответ мэрии
+            # читайте» - остаётся первое); строка из одного такого предложения до
+            # LEFTOVER_LINE_MAX_WORDS слов - целиком
+            rest = _drop_call_sentences(line, _is_leftover_call, LEFTOVER_LINE_MAX_WORDS)
+            if rest is not None and _visible_words(rest) > LEFTOVER_REST_MIN_WORDS:
+                trace.append(('call', line))
+                line, stage = rest, ''
+            elif rest is not None:           # остаток - тоже огрызок: «Есть новость? Присылайте сюда»
+                stage = 'call'
+            elif _visible_words(line) <= LEFTOVER_LINE_MAX_WORDS:
+                stage = 'call'
+            else:
+                stage = ''
         elif stage == 'signature_weak':
             stage = 'signature'
             if _visible_words(line) > SIGNATURE_LINE_MAX_WORDS:
