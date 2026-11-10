@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bots-core"
-version = "0.5.0"
+version = "0.6.0"
 description = "Общее ядро новостных ботов: редакционная политика, очистка текста, ИИ-фильтр"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["telethon>=1.42,<2"]
 
 [tool.setuptools.packages.find]
 include = ["bots_core*"]
