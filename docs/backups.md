@@ -80,6 +80,37 @@ for t in ('posts','scheduled_posts','sources','folders','autopilot_settings'): p
 Шаги 3-5 на рабочей базе ещё не выполнялись ни у одного бота. Проверены
 команда снимка и целостность снимка на копии (см. выше).
 
+## Общие книжки каналов (`/root/bots/shared/*.db`)
+
+`tg_identity.db` и `vk_identity.db` пишут **оба** бота, с bots-core v0.6.0 в
+режиме WAL (`bots_core/_store.py`). Снимок - тем же backup API, куда угодно,
+например перед выкаткой, которая меняет книжки:
+
+    ( umask 077 && mkdir -p -m 700 /root/backups/shared && cd /root/bots/shared && python3 -c "
+    import sqlite3
+    for n in ('tg_identity', 'vk_identity'):
+        s = sqlite3.connect(f'file:{n}.db?mode=ro', uri=True)   # нет файла - ошибка, а не пустой снимок
+        d = sqlite3.connect(f'/root/backups/shared/{n}_ГГГГММДД_before_ЧТО.db')
+        s.backup(d); d.close(); s.close(); print(n, 'ok')
+    " )
+
+Восстановление отличается от базы бота: остановить нужно **оба** бота (иначе
+второй держит `-wal` и допишет его в снимок), убрать файл вместе с `-wal` и
+`-shm` (не удаляя), положить снимок, запустить оба. Порядок предложен чатом
+news_parser 11.11.2026. Останавливать - каждого в его окне перезапуска
+(`docs/server.md`, у ботов - `docs/operations.md`); не ждать окна можно только
+при аварии, понимая, что прерванный цикл сбора потеряет свои незаписанные
+посты.
+
+1. Остановить оба бота, каждого в его окно: `systemctl stop max_news_parser`, `systemctl stop news_parser`
+2. `cd /root/bots/shared && mkdir -p broken_ГГГГММДД && mv tg_identity.db tg_identity.db-wal tg_identity.db-shm broken_ГГГГММДД/ 2>/dev/null; ls broken_ГГГГММДД`
+3. `cp /root/backups/shared/tg_identity_ГГГГММДД_before_ЧТО.db /root/bots/shared/tg_identity.db`
+4. `systemctl start max_news_parser news_parser` - каждый в своё окно перезапуска (`docs/server.md`).
+
+Потерять книжку не страшно: каналы найдутся заново, ценой поисков
+(ResolveUsername) в первые циклы; паузы FloodWait пропадут. Поэтому
+восстанавливать стоит только испорченную книжку, а не устаревшую.
+
 ## Сколько хранить
 
 - Снимок перед выкаткой удаляется через 14 дней, если откат не понадобился.
