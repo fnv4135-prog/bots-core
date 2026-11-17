@@ -148,3 +148,9 @@ def test_empty_and_missing_texts():
 
 def test_every_class_is_classified():
     assert {name for name, _ in CLASS_LINES} == set(leftovers.CLASSES)
+
+
+def test_max_as_a_name_is_not_a_platform():
+    assert leftovers.classify("у мальчиков — Михаил, Артем, Мирон, Лев, Иван, Дмитрий, Макс и Тимофей:") is None
+    assert leftovers.classify("Читайте нас в Максе 👉") == "platform"
+    assert leftovers.classify("Наши новости на МАКС:") == "platform"

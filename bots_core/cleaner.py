@@ -14,15 +14,25 @@ import re
 from dataclasses import dataclass
 from typing import List
 
+from bots_core import _address as address
+
 
 # ---------------------------------------------------------------------------
 # Паттерны
 # ---------------------------------------------------------------------------
 
+# Адрес: известные площадки с путём; имя с окончанием .ru/.com/.net/.org/.info/.рф
+# (так было до v0.8.0: «Газетой.Ru», «hh.ru», «116. RU» и «Gorod3466. ru» с
+# пробелом - так пишут источники); и общее правило адреса ядра
+# (bots_core/_address.py, с v0.8.0 - то же, что находит поиск мусора: «vk.me/…»,
+# «onelink.to/…», «yakutia.click»). Пробел после точки - только перед латинским
+# окончанием: «министр. РФ» - конец предложения (до v0.8.0 вырезалось как адрес).
 _RE_URL = re.compile(
-    r'https?://\S+|t\.me/\S+|vk\.com/\S+|vk\.ru/\S+|vk\.cc/\S+|max\.ru/\S+|dzen\.ru/\S+'
-    r'|\b\w[\w\-]*\.\s?(?:ru|com|net|org|info|рф)/\S*'
-    r'|\b\w[\w\-]*\.\s?(?:ru|com|net|org|info|рф)\b',
+    r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+'     # почта целиком (v0.8.0): раньше «@mail» уходил как упоминание - «info@,»
+    r'|(?:t\.me|vk\.com|vk\.ru|vk\.cc|vk\.me|max\.ru|dzen\.ru)/\S+'
+    r'|(?<![@.\w-])\w[\w\-]*\.(?:\s?(?:ru|com|net|org|info)|рф)/\S*'
+    r'|(?<![@.\w-])\w[\w\-]*\.(?:\s?(?:ru|com|net|org|info)|рф)\b'
+    r'|' + address.TOKEN.pattern,
     re.IGNORECASE
 )
 
@@ -158,7 +168,15 @@ _AD_PHRASES = [
 ]
 _RE_AD = _compile_folded([r'\b' + p for p in _AD_PHRASES])
 
-_RE_PHONE = re.compile(r'[\+7|8][\s\-]?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}')
+# Телефон (решение владельца 17.11, вариант «а»): номер в посте - чаще всего
+# то, ради чего пост читают (координатор поиска пропавшего, горячая линия,
+# справочная РЖД; замер 10-17.11: 255 вырезанных строк, из них около 160 -
+# «голый» номер под «сообщите по телефону:»). Вырезается только строка-реклама
+# с номером («📞 … — звони и заказывай!»); рекламный пост целиком отсекает ИИ-фильтр.
+# До v0.8.0 вырезалась любая строка с мобильным номером.
+_RE_PHONE = re.compile(r'(?:\+7|\b[78])[\s\-]?\(?\d{3}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}')
+_RE_PHONE_AD = _compile_folded([
+    r'звони\w*\s+и\s+заказ', r'заказ\w*\s+(?:по\s+телефону|по\s+номеру|тут|здесь)', r'заказать\s*:'])
 _RE_HASHTAG_LINE = re.compile(r'^(\s*#\w+\s*)+$')
 
 # Упоминание источника (@username) — самопиар вида "@news161ru пообщался с..."
@@ -198,9 +216,33 @@ SOURCE_CREDIT_MAX_CHARS = 60
 # 3) читатель: «От подписчицы:», «Пост от подписчика», «Прислано подписчиком»,
 #    «- сообщает подписчица.»; «Подписчики сообщают о хлопках» - новость.
 _CREDIT_WORD = r'(?:(?:автор|источник),?\s+)?(?:фото(?:графия)?|видео|скриншот|кадры|съемка|снимок)(?:\s+и\s+(?:фото|видео))?'
-_RE_CREDIT_HEAD = re.compile(r'^[\W_]*' + _CREDIT_WORD + r'\s*(?::|\s[—–-]\s)')
+_CREDIT_PICTO = r'[\U0001F000-\U0001FAFF☀-➿\uFE0F©®]'
+# «Фото 📸: Янтарный ДЛБ» - значок между словом и двоеточием (v0.8.0)
+_RE_CREDIT_HEAD = re.compile(r'^[\W_]*' + _CREDIT_WORD + r'(?:\s|' + _CREDIT_PICTO + r')*(?::|\s[—–-]\s)')
+# Значок съёмки вместо слова: «📷: Госавтоинспекция Тюменской области», «🎥:
+# Свободный Ярославль» (v0.8.0, подписи владельца 17.11). Без двоеточия значок
+# в середине поста - заголовок или подпись к кадру («📹 В Челябинске девушка
+# станцевала…»), такая строка - подпись только последней (_is_end_credit).
+_MEDIA_PICTO = r'(?:📷|📸|🎥|📹|🎬)'
+# Пометка о снимке - тоже подпись под фото (решение владельца 17.11: «всё
+# убрать», на мягкое решение потом появляется ненужная подпись): «Фото для
+# иллюстрации», «*Изображение сгенерировано ИИ.», «Фото из архива.»
+_DISCLAIMER = (r'(?:фото(?:графия)?|изображение|картинка|иллюстрация|кадр|видео)\s+'
+               r'(?:для\s+иллюстрации|иллюстративное|носит\s+иллюстративный\s+характер|из\s+архива(?:\s+[^.!?]{0,40})?'
+               r'|архивное|(?:было\s+)?сгенерирован\w*\s+(?:с\s+помощью\s+)?(?:нейросет\w*|ии|искусственным\s+интеллектом))'
+               r'|(?:иллюстративное|архивное)\s+фото|нейросетевое\s+изображение')
+_RE_DISCLAIMER = re.compile(r'[\W_]*(?:' + _DISCLAIMER + r')[\W_]*', re.IGNORECASE)
+_RE_DISCLAIMER_TAIL = re.compile(r'(?<=[.!?…])\s*(?:' + _DISCLAIMER + r')[\W_]*$', re.IGNORECASE)
+_RE_PICTO_CREDIT_HEAD = re.compile(r'^[\s\W_]*?' + _MEDIA_PICTO + r'(?:\s|' + _CREDIT_PICTO + r')*:')
+# Автор текста или картинки - тоже подпись-авторство (решение 09.10): «Автор:
+# Александра Шрайбер», «Художник: Наталья Толстова», «Фото и текст: Андрей
+# Абакумов». Только с двоеточием: «Автор — 30-летний местный житель» - новость.
+AUTHOR_MAX_WORDS = 5
+_RE_AUTHOR_HEAD = re.compile(
+    r'^[\W_]*(?:автор\w*(?:\s+(?:фото|текста|картин\w*|иллюстрац\w*))?|художни\w*|текст|фото\s+и\s+текст)\s*:')
 _RE_CREDIT_FROM = re.compile(
     r'^[\W_]*(?:фото|видео|скриншот|снимок)\s+(?:из|от|прислал\w*|сделал\w*|предоставлен\w*)\b[^.!?:]*$')
+_RE_CREDIT_FROM_DOT = re.compile(r'^[\W_]*(?:фото|видео)\s+от\s+(?=[^.!?:]*\.$)')
 _RE_CREDIT_READER = re.compile(
     r'^[\W_]*(?:'
     r'(?:(?:сообщение|пост|вопрос|история)\s+)?(?:от\s+)?(?:наш\w*\s+)?подписчи\w*'
@@ -234,11 +276,139 @@ def _is_source_credit(line: str) -> bool:
             and bool(_RE_SOURCE_CREDIT.match(_fold(s))))
 
 
-def _is_credit(line: str) -> bool:
-    s = _fold(line.strip())
-    if len(s.split()) > CREDIT_MAX_WORDS:
+# Имя, а не фраза (v0.8.0, ревью): кто снял или написал - имя, канал, ведомство,
+# ник; фраза новости - с глаголом («Так выглядит площадь», «Момент ДТП попал на
+# видео», «закон пока не опубликован»). Глагол узнаётся по окончанию строчного
+# русского слова; ошибка в сторону «фраза» - строка остаётся.
+_RE_VERB_END = re.compile(r'(?:ет|ит|ут|ют|ат|ят|ал|ял|ил|ел|ла|ли|ло|ся|сь|ть|ешь|ишь|ете|ите|йте)$')
+_NAME_LINKS = {'и', 'в', 'на', 'из', 'от', 'с', 'по', 'для', 'у', 'о', 'об', 'при', 'под', 'за'}
+_RE_NAME_WORD = re.compile(r"[^\W\d_][\w'’.-]*|\d[\w.,-]*")
+CREDIT_LONG_MAX_WORDS = 14            # «📸 Фото: группа клуба «Северянка» в соцсети «ВКонтакте»»
+
+
+def _looks_like_name(text: str, max_words: int) -> bool:
+    words = _RE_NAME_WORD.findall(text)
+    if not words or len(words) > max_words:
         return False
-    return bool(_RE_CREDIT_HEAD.match(s) or _RE_CREDIT_FROM.match(s) or _RE_CREDIT_READER.match(s))
+    return not any(w[0] in 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя' and w not in _NAME_LINKS
+                   and _RE_VERB_END.search(w.lower()) for w in words)
+
+
+def _is_credit(line: str) -> bool:
+    raw = line.strip()
+    s = _fold(raw)
+    words = len(s.split())
+    if words <= CREDIT_MAX_WORDS and (_RE_CREDIT_HEAD.match(s) or _RE_CREDIT_FROM.match(s)
+                                      or _RE_CREDIT_READER.match(s) or _RE_PICTO_CREDIT_HEAD.match(s)
+                                      or _RE_DISCLAIMER.fullmatch(s)):
+        return True
+    head = _RE_CREDIT_HEAD.match(s) or _RE_PICTO_CREDIT_HEAD.match(s)
+    if head and words <= CREDIT_LONG_MAX_WORDS and _looks_like_name(raw[head.end():], CREDIT_LONG_MAX_WORDS):
+        return True                      # длинная подпись-имя: «📹: Instagram (…) / lesya.kikh»
+    sent = _RE_CREDIT_FROM_DOT.match(s)  # «Фото от наших подписчиков.» - с точкой, но имя, а не фраза
+    if sent and words <= CREDIT_MAX_WORDS and _looks_like_name(raw[sent.end():], CREDIT_MAX_WORDS):
+        return True
+    author = _RE_AUTHOR_HEAD.match(s)
+    if author:                           # «Автор: Александра Шрайбер», не «Художник: «Я рисую…»»
+        rest = raw[author.end():].strip()
+        return bool(rest) and (rest[0].isupper() or rest[0] in '@' or rest[0].isascii()) \
+            and _looks_like_name(rest, AUTHOR_MAX_WORDS)
+    return False
+
+
+# Последняя строка поста со значком съёмки или знаком © и коротким именем -
+# подпись: «📷Инна Дмитриева», «📸 Борис Пучков», «©️В Курсе Воронеж», «📷
+# Дороги Ярославля» (v0.8.0, замер 10-17.11: 152 такие строки последними,
+# все подписи, кроме длинных фраз). Законченная фраза - не подпись: «📸 Фото
+# «до/после» (мне для портфолио, вам для красоты).»
+# С v0.8.0 (ревью) - и без значка: «Фото полиции Курской области», «Фото РБК».
+# Только имя: «📸 Так выглядит площадь сегодня», «📸 Фоторепортаж с открытия»,
+# «© 2026» - не подписи.
+_RE_END_CREDIT = re.compile(r'^[\s⠀]*(?:(?:' + _MEDIA_PICTO + r'|©|®)[\s\uFE0F:]*(?:(?:фото|видео)(?![\w-]))?'
+                            r'|(?:фото|видео)(?![\w-]))', re.IGNORECASE)
+END_CREDIT_MAX_WORDS = 7
+
+
+def _is_end_credit(line: str) -> bool:
+    s = line.strip()
+    m = _RE_END_CREDIT.match(s)
+    if not m or s.endswith(('!', '?', '…')):
+        return False
+    rest = s[m.end():].strip(' :—–-\u2060\uFE0F')
+    if re.search(r'[/|]', rest):         # «📷 ВК /Центр адаптивного спорта Югры» - да, «📸 Было / Стало» - нет
+        return any(_is_source_side(x) for x in re.split(r'[/|]', rest))
+    words = _RE_NAME_WORD.findall(rest)
+    if not words:                        # «Фото», «📸» - подпись без имени
+        return True
+    if not any(re.search(r'[^\W\d_]', w) for w in words):
+        return False                     # «© 2026»
+    if not re.match(r'[\s⠀]*(?:' + _MEDIA_PICTO + r'|©|®)', s) and re.search(r'\d', rest):
+        return False                     # «Фото Ленина 15а.» - где снято
+    return len(words) <= END_CREDIT_MAX_WORDS and _only_name_words(rest)
+
+
+# Без двоеточия подпись от подписи к кадру отличает только сам текст (ревью
+# v0.8.0): каждое строчное русское слово - связка или слово подписей («пресс-
+# служба губернатора Югры», «Зеленоградск подслушано»), остальное - с
+# заглавной, латиницей или в кавычках. «📸 Мост закрыт на ремонт», «📸 Первый
+# снег в Тюмени», «Фото победителей конкурса» - о снимке, остаются.
+def _is_source_side(part: str) -> bool:
+    """Часть «… / …» с признаком источника: ВК, латиница (ник, Instagram), слово
+    подписей или имя из двух слов с заглавной. «📸 Было / Стало», «📸 До/После»,
+    «📹 Тюмень / Омск» - подписи к кадру (ревью v0.8.0)."""
+    words = _RE_NAME_WORD.findall(part)
+    return bool(re.match(r'\s*(?:вк|vk)\b', part, re.IGNORECASE) or re.search(r'[A-Za-z]', part)
+                or any(_CREDIT_VOCABULARY.fullmatch(w) for w in words)          # строчное: «Город / Ночь» - нет
+                or sum(1 for w in words if w[0].isupper()) >= 2)
+
+
+_WHEN_WORDS = {'сегодня', 'вчера', 'сейчас', 'теперь', 'изнутри', 'снаружи', 'сверху', 'утром', 'днем', 'днём',
+               'вечером', 'ночью', 'зимой', 'летом', 'весной', 'осенью', 'до', 'после', 'вблизи', 'издалека'}
+_RE_GENITIVE = re.compile(r'(?:а|я|ы|и|ов|ев|ей|ого|его|ых|их)$')
+_RE_ADJECTIVE = re.compile(r'(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ых|их|ую|юю|ым|им|ыми|ими)$')
+_CREDIT_VOCABULARY = re.compile(
+    r'(?:пресс-служб\w*|соц\.?|соцсет\w*|сет[иья]\w*|групп\w*|канал\w*|баз[аы]|паблик\w*|фото|видео|архив\w*'
+    r'|подписчи\w*|читател\w*|читательниц\w*|подслушано|редакци\w*|администраци\w*|мэри\w*|правительств\w*'
+    r'|губернатор\w*|полици\w*|управлени\w*|министерств\w*|ведомств\w*|област\w*|район\w*|город\w*|кра[яюй]'
+    r'|республик\w*|округ\w*|мессенджер\w*|телеграм\w*|сообществ\w*|страниц\w*|автор\w*|жител\w*'
+    r'|суд\w*|прокуратур\w*|центр\w*|провинци\w*|г|ру|очевид\w*|свидетел\w*|источник\w*|кадр\w*|скрин\w*'
+    r'|скриншот\w*|пресс-центр\w*|фотограф\w*|сайт\w*|нейросет\w*|геро[йияею]\w*|публикаци\w*|предоставлен\w*'
+    r'|архив\w*|семь[иеяю]\w*)')
+# После слова-учреждения строчные слова - его название: «Центр развития туризма
+# Смоленской области», «Музей истории и культуры района»
+_RE_INSTITUTION = re.compile(r'(?:центр|комитет|управлени|министерств|департамент|фонд|музе|служб|агентств'
+                             r'|институт|университет|театр|библиотек|школ|колледж)\w*', re.IGNORECASE)
+
+
+def _only_name_words(text: str) -> bool:
+    """Строчное прилагательное - только перед словом подписи или именем:
+    «Дедовичский районный суд», «из семейного архива»; «📸 Новая набережная» -
+    о снимке."""
+    words = _RE_NAME_WORD.findall(re.sub(r'«[^»]*»|"[^"]*"|“[^”]*”', ' Имя ', text))
+    words = [w.rstrip('.') for w in words]          # «г.» - сокращение
+    if any(w in _WHEN_WORDS for w in words):        # «📸 Школа №5 сегодня», «📸 Музей изнутри» - о снимке
+        return False
+    for k, w in enumerate(words):
+        if (any(_RE_INSTITUTION.fullmatch(x) for x in words[:k]) and re.fullmatch(r'[а-яё-]+', w)
+                and (w in ('и', 'по') or (_RE_GENITIVE.search(w) and not _RE_VERB_END.search(w)))):
+            continue                     # «Центр развития туризма», не «Школа после ремонта», «Театр зимой»
+        if not re.match(r'[а-яё]', w) or w in _NAME_LINKS or _CREDIT_VOCABULARY.fullmatch(w):
+            continue
+        after = words[k + 1] if k + 1 < len(words) else ''
+        if _RE_ADJECTIVE.search(w) and after and (not re.match(r'[а-яё]', after)
+                                                  or _CREDIT_VOCABULARY.fullmatch(after) or _RE_ADJECTIVE.search(after)):
+            continue
+        return False
+    return True
+
+
+# Подписи чужих каналов, которые правилом по смыслу не отличить от строки
+# новости («Челябинск ЧП» - как «Соболезнования родным и близким»): только
+# последней строкой и только целиком. Пополняется по ежемесячной проверке
+# подписей (docs/maintenance.md), первые - находки владельца 17.11.2026.
+KNOWN_SIGNATURES = (
+    "Челябинск ЧП", "Погоны и галстуки", "Типичный Кузбасс", "Вести Кузбасс", "В Курсе Воронеж",
+)
 
 
 def _is_protected(line: str) -> bool:
@@ -547,6 +717,8 @@ _RE_TG_SLOW = _compile_folded([
     r'\b(?:телеграм\w*|telegram|тг)\W+(?:тормозит|не грузится|замедля\w*|нестабилен|плохо грузит)',
 ])
 TG_SLOW_MAX_WORDS = 6
+TG_SLOW_PLATFORM_MAX_WORDS = 10    # «Если видео не грузится здесь – можно посмотреть в МАХ»
+_RE_REAL_WORD = re.compile(r'[^\W_]{2,}|\d')
 
 # «Подробнее тут», «Подробности на сайте», «Читайте далее на сайте» - отсылка
 # без ссылки или с вырезанной ссылкой (этап 6).
@@ -674,17 +846,84 @@ def _name_key(text: str) -> str:
 _RE_NAME_TAIL = re.compile(r'^(?:(?:в|на|и)\s+)?' + _PLATFORM + r'(?:\s+(?:и\s+)?' + _PLATFORM + r')*$')
 
 
-def _is_own_name(line: str, source: Source) -> bool:
+_RE_NAME_LEAD = re.compile(r'^(?:читать|читайте|смотреть|смотрите|слушать|слушайте)\s+')
+_RE_NAME_NUMBERS = re.compile(r'(?:\s+\d+)+$')
+
+
+def _is_own_name(line: str, source: Source, parts: bool = False) -> bool:
     """Строка - название источника («Жесть Курск -», «Новости 24/7⠀»). Название
     из одного слова - обычно город, им строка-подпись не узнаётся («Казань.» в
-    конце поста - дата-строка, ревью 21.10); короче 4 букв - тоже нет."""
+    конце поста - дата-строка, ревью 21.10); короче 4 букв - тоже нет.
+    С v0.8.0 - и с приглашением читать и номером версии: «Читать Оренбург онлайн
+    2.0» (подпись владельца 17.11). parts - ещё и часть названия между «|»
+    («Оренбург онлайн | Новости» -> «Оренбург онлайн»): только последней строкой
+    поста - часть бывает городом («… | Великий Новгород»), а город заголовком
+    в середине подборки - не подпись."""
     key = _name_key(line)
-    title = _name_key(source.title)
-    if not key or len(title) < 4 or len(source.title.split()) < 2:   # «Ханты-Мансийск» - одно слово
+    if not key:
         return False
-    if key == title:
-        return True
-    return key.startswith(title + ' ') and bool(_RE_NAME_TAIL.match(key[len(title) + 1:]))
+    keys = {key, _RE_NAME_NUMBERS.sub('', _RE_NAME_LEAD.sub('', key))}
+    for title in [source.title, *(source.title.split('|') if parts else [])]:
+        name = _name_key(title)
+        if len(name) < 4 or len(title.split()) < 2:     # «Ханты-Мансийск» - одно слово
+            continue
+        for k in keys:
+            if k == name or (k.startswith(name + ' ') and _RE_NAME_TAIL.match(k[len(name) + 1:])):
+                return True
+    return False
+
+
+def _is_known_signature(line: str) -> bool:
+    return _name_key(line) in {_name_key(x) for x in KNOWN_SIGNATURES}
+
+
+# Подпись хвостом строки после новости (v0.8.0, подписи владельца 17.11):
+# «… под высокой ставкой. //Вечерняя Казань» - «//» вплотную к имени и после
+# законченного предложения («Счёт 2:1 // Матч закончился вечером» - текст); «… к действующему расписанию.
+# 👉 Калининград в MAX». Хвост - короткое имя без знаков конца предложения;
+# «в MAX» - только со стрелкой и после законченного предложения: «Об этом
+# сообщили в ВК.» - новость.
+_RE_SLASH_TAIL = re.compile(r'(?:^|(?<=[.!?…»)"”])\s?)//[\u2060\u200b\ufeff]*([^\W\d_][^/\n.!?:]{1,39}?)\s*$')
+_RE_POINTER_PLATFORM_TAIL = re.compile(
+    r'(?:(?<=[.!?…»)])|^)\s*[👉➡⬇👇][\U0001F3FB-\U0001F3FF\uFE0F]*\s*[^.!?…\n]{0,40}?\b(?:в|на)\s+'
+    + _PLATFORM + r'(?![\w-])\W*$')
+TAIL_SIGNATURE_MAX_WORDS = 4
+
+
+def _is_orphan_phone(line: str, lines: list, cut_as: dict, i: int) -> bool:
+    """Номер отдельной строкой под вырезанной рекламной строкой («ЗАПИСЬ НА
+    БЕСПЛАТНЫЙ ЗАМЕР» / «8(952)480-53-60»): без неё это номер ни о чём.
+    Номер под строкой новости («сообщите по телефону:») остаётся (v0.8.0)."""
+    if not _RE_PHONE.search(line) or re.search(r'[^\W\d_]{2,}', _RE_PHONE.sub('', line)):
+        return False
+    above = next((k for k in range(i - 1, -1, -1) if lines[k].strip()), None)
+    return above is not None and cut_as.get(above) in ('ad_phrase', 'phone')
+
+
+def _drop_tail_signature(line: str):
+    """Строка без подписи в хвосте или None - хвоста нет."""
+    m = _RE_SLASH_TAIL.search(line)
+    if m and _is_name_tail(m.group(1)):
+        return line[:m.start()].rstrip()
+    m = _RE_DISCLAIMER_TAIL.search(line)            # «Пожар в степи. Фото из архива»
+    if m:
+        return line[:m.start()].rstrip()
+    m = _RE_POINTER_PLATFORM_TAIL.search(_fold(line))
+    if m:
+        name = re.split(r'\s(?:в|на)\s', line[m.start():].strip(' 👉➡⬇👇\uFE0F'), maxsplit=1)[0]
+        if _is_name_tail(name):          # «👉 Калининград в MAX», не «👉 Не верьте сообщениям в тг»
+            return line[:m.start()].rstrip()
+    return None
+
+
+def _is_name_tail(text: str) -> bool:
+    """Название канала в хвосте: каждое слово с заглавной или латиницей (ник),
+    не больше TAIL_SIGNATURE_MAX_WORDS, без глагола и повелительного «-те»."""
+    words = _RE_NAME_WORD.findall(text.replace('\u2060', ' ').replace('\xa0', ' '))
+    return (0 < len(words) <= TAIL_SIGNATURE_MAX_WORDS
+            and all((w[0].isupper() or w[0].isascii()) and w.lower() != 'не' and not w.lower().endswith('те')
+                    for w in words)
+            and _looks_like_name(text, TAIL_SIGNATURE_MAX_WORDS))
 
 
 def _line_stage(line: str, source: Source) -> str:
@@ -694,6 +933,8 @@ def _line_stage(line: str, source: Source) -> str:
         return ''
     if _is_credit(s):                    # раньше защиты: «📸 Фото: от подписчика» тоже подпись
         return 'credit'
+    if ':' in s and not _RE_REAL_WORD.search(s) and not re.search(r'[A-ZА-ЯЁ]', s):   # «в :» - обломок (v0.8.0)
+        return 'leftover'
     folded = _fold(s)
     if _RE_SOURCE_LINE.match(s) or _RE_STRONG_SIGNATURE.search(folded):
         return 'signature'
@@ -718,7 +959,7 @@ def _line_stage(line: str, source: Source) -> str:
         return ''
     if _RE_DASH_ONLY.match(s):
         return 'leftover'
-    if _RE_PHONE.search(s):
+    if _RE_PHONE.search(s) and _RE_PHONE_AD.search(folded):
         return 'phone'
     if _RE_HASHTAG_LINE.match(s):
         return 'hashtag'
@@ -729,6 +970,8 @@ def _line_stage(line: str, source: Source) -> str:
     words = _line_word_count(s)
     if _RE_TG_SLOW.search(folded) and words <= TG_SLOW_MAX_WORDS and s.rstrip()[-1:] in '?!—–-:👇⬇👉':
         return 'call'
+    if _RE_TG_SLOW.search(folded) and words <= TG_SLOW_PLATFORM_MAX_WORDS and _RE_ENDS_IN_PLATFORM.search(folded):
+        return 'call'                    # «Если не грузится видео, смотрите в MAX» (v0.8.0)
     if _RE_ARROW_TAIL.search(s) and words <= 4:
         return 'call'
     targets = _link_targets(s)
@@ -1029,6 +1272,7 @@ def _clean_once(text: str, source: Source, trace) -> str:
 
     kept: List = [None] * len(lines)         # очищенная строка или None - вырезана
     stages: List[str] = [''] * len(lines)
+    cut_as: dict = {}                     # строка -> этап, которым вырезана (для _is_orphan_phone)
     for i, line in enumerate(lines):
         if i in digest:
             trace.append(('digest', line))
@@ -1039,6 +1283,8 @@ def _clean_once(text: str, source: Source, trace) -> str:
             stages[i] = 'poll'
             continue
         stage = _line_stage(line, source)
+        if not stage and _is_orphan_phone(line, lines, cut_as, i):
+            stage = 'phone'
         if stage == 'comment_call':
             rest = _drop_call_sentences(line)
             if rest is not None:         # призыв - одно предложение из нескольких; остальное не трогаем
@@ -1076,6 +1322,7 @@ def _clean_once(text: str, source: Source, trace) -> str:
         if stage:
             trace.append((stage, line))
             stages[i] = _below_kind(stage, line, source)
+            cut_as[i] = stage
             continue
         had_link = bool(_line_has_url(line) or _RE_MENTION.search(line) or _RE_VK_ADDRESS.search(line))
         stripped = _strip_links_inline(line)
@@ -1084,6 +1331,13 @@ def _clean_once(text: str, source: Source, trace) -> str:
             trace.append(('leftover', line))
             stages[i] = 'leftover'
             continue
+        rest = _drop_tail_signature(stripped)
+        if rest is not None:
+            trace.append(('signature', line))
+            if not _RE_REAL_WORD.search(rest):
+                stages[i] = 'signature'
+                continue
+            stripped = rest
         kept[i] = stripped
         stages[i] = 'kept'
 
@@ -1135,8 +1389,14 @@ def _clean_once(text: str, source: Source, trace) -> str:
 
     # «источник …» последней строкой — чужой канал (см. _RE_SOURCE_CREDIT);
     # под ней может открыться следующая такая же
-    while result_lines and _is_source_credit(result_lines[-1]):
-        trace.append(('signature', result_lines.pop()))
+    # С v0.8.0 так же - подпись со значком съёмки или © и известная подпись чужого канала.
+    # Строку над вырезанной очиститель и так увидит последней на следующем
+    # проходе (_clean повторяет проходы до неподвижной точки): заголовок над
+    # подписью защищает не место, а сам признак имени - глагол во фразе
+    # («📸 Так выглядит мост» остаётся, ревью v0.8.0).
+    while result_lines and (_is_source_credit(result_lines[-1]) or _is_end_credit(result_lines[-1])
+                            or _is_known_signature(result_lines[-1]) or _is_own_name(result_lines[-1], source, True)):
+        trace.append(('credit' if _is_end_credit(result_lines[-1]) else 'signature', result_lines.pop()))
         while result_lines and result_lines[-1].strip() == '':
             result_lines.pop()
 
